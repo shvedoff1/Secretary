@@ -6,7 +6,9 @@ export type FoodWriteReceipt = NonNullable<FoodToolResult['write']>;
 export function requestsDiaryWrite(text: string, hasImage = false): boolean {
   if (/(?:почему|зачем|что\s+(?:произошло|случилось)|как\s+(?:это\s+)?работает)/iu.test(text)) return false;
   return /(?:запиш|записать|добав|исправ|поправ|передел|пересчит|пересч[её]т|перепров|съел|съела|поел|поела|выпил|выпила|удал|убери|убрать|обнов|замени)/iu.test(text)
-    || (hasImage && !text.trim());
+    || (hasImage && !text.trim())
+    // A portion list often has no verb («молоко 250 и тирамису 130»).
+    || (!/[?？]/u.test(text) && /(?:^|\s)\d+(?:[.,]\d+)?(?:\s*(?:г|гр|кг|мл|л))?(?=$|[\s,;.])/iu.test(text));
 }
 
 /** A bounded backstop for common fabricated confirmations, including bare «готово». */

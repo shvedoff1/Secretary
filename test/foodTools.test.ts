@@ -90,12 +90,20 @@ describe('write confirmations require execution', () => {
     expect(result).toMatchObject({ text: 'Записал еду в дневник.', humorizable: false });
   });
 
+  it('recovers a portion list without a verb after two empty confirmations', async () => {
+    responses = [text('Записал.'), text('Готово.'), tool('log_food', bananaInput), text('Записал.')];
+    const { runAssistant } = await import('../src/llm/assistant.js');
+    const result = await runAssistant(ctx({ userContent: 'Банан 120' }), handlers);
+    expect(logFood).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ text: 'Записал еду в дневник.' });
+  });
+
   it('blocks repeated empty confirmations, including a report presented as a write', async () => {
-    responses = [tool('food_report', { fromDate: null, toDate: null }), text('Поправил.'), text('Готово.')];
+    responses = [tool('food_report', { fromDate: null, toDate: null }), text('Поправил.'), text('Готово.'), text('Готово.')];
     const { runAssistant } = await import('../src/llm/assistant.js');
     const result = await runAssistant(ctx(), handlers);
     expect(logFood).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ text: expect.stringContaining('Дневник не изменён'), humorizable: false });
+    expect(result).toMatchObject({ text: expect.stringContaining('не вызвала log_food. Автоматических повторов: 2'), humorizable: false });
   });
 
   it('cannot reinterpret an unchanged/failed result as success', async () => {
@@ -110,10 +118,10 @@ describe('write confirmations require execution', () => {
 
   it('blocks a successful-looking reply after invalid input or database failure', async () => {
     const { runAssistant } = await import('../src/llm/assistant.js');
-    responses = [tool('log_food', { action: 'add' }), text('Записал.')];
+    responses = [tool('log_food', { action: 'add' }), ...Array(3).fill(text('Записал.'))];
     const invalid = await runAssistant(ctx(), handlers);
     expect(logFood).not.toHaveBeenCalled();
-    expect(invalid).toMatchObject({ text: expect.stringContaining('не удалось разобрать') });
+    expect(invalid).toMatchObject({ text: expect.stringContaining('items') });
     logFood.mockImplementationOnce(() => { throw new Error('database unavailable'); });
     responses = [tool('log_food', bananaInput), text('Готово.')];
     expect(await runAssistant(ctx(), handlers)).toMatchObject({ text: expect.stringContaining('Не удалось подтвердить') });

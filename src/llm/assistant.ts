@@ -513,7 +513,13 @@ export async function runAssistant(
   let foodValidationFailure: FoodWriteReceipt | undefined;
   const foodReceipts = () => foodValidationFailure
     ? [...foodWrites, foodValidationFailure] : foodWrites;
-  let retriedMissingWrite = false;
+  const maxFoodRetries = 2;
+  let foodRetries = 0;
+  let iterationLimit = MAX_ITERATIONS;
+  const missingFoodWrite = () => {
+    logger.error({ foodRetries }, 'diary confirmation without log_food');
+    return { kind: 'text' as const, text: `Дневник не изменён. Модель подтвердила запись, но не вызвала log_food. Автоматических повторов: ${foodRetries}.`, humorizable: false, toned: true };
+  };
   let otherWriteAttempted = false;
   const foodLoggingEnabled = tools.some((t) => t.name === LOG_FOOD_TOOL);
   const currentText = typeof ctx.userContent === 'string' ? ctx.userContent
@@ -542,7 +548,7 @@ export async function runAssistant(
   }
   messages.push({ role: 'user', content: currentContent });
 
-  for (let i = 0; i < MAX_ITERATIONS; i++) {
+  for (let i = 0; i < iterationLimit; i++) {
     const res = await anthropic.messages.create({
       model: cfg.ANTHROPIC_MODEL,
       // Thinking spends from this same budget, so it has to leave room for the
@@ -928,12 +934,12 @@ export async function runAssistant(
           const parsed = LogFoodZ.safeParse(block.input);
           if (!parsed.success) {
             logger.warn({ err: parsed.error }, 'log_food input failed validation');
-            foodValidationFailure = {
-              status: 'failed',
-              message: 'Не записал в дневник: не удалось разобрать данные записи.',
-            };
             const issues = parsed.error.issues.map((issue) =>
               `${issue.path.join('.') || 'input'}: ${issue.message}`).join('; ');
+            foodValidationFailure = {
+              status: 'failed',
+              message: `Не записал в дневник: не удалось разобрать аргументы log_food. ${issues}`,
+            };
             toolResults.push({
               type: 'tool_result', tool_use_id: block.id, is_error: true,
               content: `Дневник не изменён: log_food отклонён до записи. Ошибки аргументов: ${issues}. Исправь аргументы и повтори вызов log_food в этом ходе; для неиспользуемых полей передай null.`,
@@ -1017,16 +1023,17 @@ export async function runAssistant(
       .map((b) => b.text)
       .join('')
       .trim();
-    if (foodLoggingEnabled && receipts.length === 0 && !otherWriteAttempted && claimsCompletedWrite(text)) {
-      if (retryFoodWrite && !retriedMissingWrite && i + 1 < MAX_ITERATIONS) {
-        retriedMissingWrite = true;
+    if (foodLoggingEnabled && foodWrites.length === 0 && !otherWriteAttempted && claimsCompletedWrite(text)) {
+      if (retryFoodWrite && foodRetries < maxFoodRetries) {
+        foodRetries++;
+        iterationLimit = Math.max(iterationLimit, i + 2);
         logger.warn('blocked confirmation without a diary write; retrying');
         messages.push({ role: 'assistant', content: res.content });
         messages.push({ role: 'user', content: [{ type: 'text', text:
-          '[Проверка выполнения] Ты подтвердил запись/исправление, но в этом ходе нет успешного log_food. Дневник не изменён. Выполни требуемую запись инструментом (update для правки), если данных достаточно. Если нужно перечитать фото, вызови view_food_photo. Иначе объясни, что не выполнено, и уточни недостающие данные. Не повторяй подтверждение без результата инструмента.' }] });
+          '[Проверка выполнения] Ты подтвердил запись/исправление, но в этом ходе нет успешного log_food. Дневник не изменён. Проверь исходное сообщение. Выполняй log_food только если пользователь просил внести еду или исправить дневник (update для правки). Для вопроса или постороннего поручения ответь по существу. Учти ошибки аргументов предыдущих вызовов. Если нужно перечитать фото, вызови view_food_photo. Иначе объясни, что не выполнено, и уточни недостающие данные. Не повторяй подтверждение без результата инструмента.' }] });
         continue;
       }
-      return { kind: 'text', text: 'Дневник не изменён: запись не была выполнена. Попробуй уточнить, что нужно записать или исправить.', humorizable: false, toned: true };
+      if (!foodValidationFailure) return missingFoodWrite();
     }
     // Tutor answers are never humorizable: precision is the whole point of the
     // mode, so the OpenAI tone pass must not touch them (this also covers the
@@ -1043,6 +1050,7 @@ export async function runAssistant(
     };
   }
 
+  if (foodRetries && !foodReceipts().length) return missingFoodWrite();
   return {
     kind: 'text',
     text: foodReceipts().length ? foodReceiptText(foodReceipts()) : 'Что-то пошло не так, попробуй ещё раз.',

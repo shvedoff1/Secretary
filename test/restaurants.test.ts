@@ -62,7 +62,7 @@ function telegram(groupType: 'group' | 'supergroup' = 'supergroup', lastId = 0) 
     return [...messages.values()].at(-1)!;
   }
   async function send(user: number, text: string, replyTo?: Message, chatId = group, extra: Partial<Message> = {}) {
-    const first = text.split(' ')[0]!;
+    const first = text.split(' ')[0]!.replace(/[,!:]$/, '');
     const type = first.startsWith('/') ? 'bot_command' : first.startsWith('@') ? 'mention' : null;
     await bot.handleUpdate({ update_id: ++seq, message: {
       message_id: seq, date: 1, chat: chat(chatId), from: from(user), text,
@@ -188,23 +188,102 @@ describe('restaurant participation without general bot access', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it('keeps commands, poll creation by reply, controls and unrelated callbacks behind auth', async () => {
+  it('lets a guest create, rate and close a basic-group poll without granting bot access', async () => {
+    const tg = telegram('group');
+    const id = (await tg.send(1, '/restaurant@secretary_bot Маяк')).message_id;
+    expect(openVisit(group, 'Маяк')).toMatchObject({ author_id: 1, message_id: id });
+    expect(await tg.tap(1, id, 'rest:finish')).toContain('хотя бы одна');
+    const ballot = await tg.join(1, id);
+    await tg.scores(1, ballot, 5);
+    await tg.send(1, 'Отлично', tg.messages.get(ballot));
+    await tg.join(2, id);
+    await tg.tap(1, id, 'rest:finish');
+    expect(tg.messages.get(id)?.text).toContain('Ещё заполняют');
+    expect(await tg.tap(2, id, 'rest:confirm-finish')).toContain('автор');
+    await tg.tap(1, id, 'rest:resume');
+    await tg.tap(1, id, 'rest:finish');
+    await tg.tap(1, id, 'rest:confirm-finish');
+    expect(tg.latest().text).toContain('Отлично');
+    expect(restaurantRatings(group)).toMatchObject([{ reviews: 1, score: 5 }]);
+    expect(isChatTrusted(group)).toBe(false);
+    expect(getUser(1)).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a name reply and keeps another participant from moving or cancelling the poll', async () => {
     const tg = telegram();
-    const prompt = await tg.send(99, '/restaurant');
+    const prompt = await tg.send(1, '/restaurant');
+    expect(prompt.text).toContain('Как называется ресторан');
+    const first = await tg.send(1, '«Маяк»', prompt);
+    const existing = await tg.send(2, '/restaurant МАЯК');
+    expect(existing.text).toContain('уже идёт');
+    expect(existing).toMatchObject({ reply_parameters: { message_id: first.message_id } });
+    expect(openVisit(group, 'Маяк')).toMatchObject({ author_id: 1, message_id: first.message_id });
+    const ballot = await tg.join(2, first.message_id);
+    await tg.tap(2, ballot, 'rest:score:0:3');
+    const current = await tg.send(1, '/restaurant Маяк');
+    expect(await tg.tap(1, first, 'rest:cancel')).toContain('устарела');
+    expect(await tg.tap(2, current, 'rest:cancel')).toContain('автор');
+    expect(reviewForUser(openVisit(group, 'Маяк')!, 2)?.impression).toBe(3);
+    await tg.tap(1, current.message_id, 'rest:cancel');
+    expect(await tg.tap(2, current.message_id, 'rest:confirm-cancel')).toContain('автор');
+    expect(await tg.tap(1, current.message_id, 'rest:confirm-cancel')).toContain('отменён');
+    expect(openVisit(group, 'Маяк')).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('handles explicit restaurant pings and missing names without invoking the assistant', async () => {
+    const tg = telegram();
+    const prompt = await tg.send(1, '@secretary_bot сходили в ресторан давай его запишем');
+    expect(prompt.text).toContain('Как называется ресторан');
+    await tg.send(1, 'Берег', prompt);
+    await tg.send(2, '@secretary_bot, сходили в ресторан «Маяк», давай его запишем!');
+    await tg.send(3, '@secretary_bot запиши кафе Два окна');
+    expect(openVisit(group, 'Берег')?.author_id).toBe(1);
+    expect(openVisit(group, 'Маяк')?.author_id).toBe(2);
+    expect(openVisit(group, 'Два окна')?.author_id).toBe(3);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('ignores anonymous, forwarded, misaddressed and unrelated requests', async () => {
+    const tg = telegram();
+    const forward_origin = { type: 'user' as const, date: 1, sender_user: from(2) };
+    const sender_chat = { id: group, type: 'supergroup' as const, title: 'Группа' };
+    await tg.send(1, '/restaurant Забег', undefined, group, { forward_origin });
+    await tg.send(1, '/restaurant Забег', undefined, group, { sender_chat });
+    await tg.send(1, '/restaurant@some_other_bot Забег');
+    await tg.send(1, '@some_other_bot запиши ресторан Забег');
+    await tg.send(1, 'Запиши ресторан Забег');
+    await tg.send(1, '@secretary_bot запиши ресторан Забег', undefined, group, { forward_origin });
+    await tg.send(1, '@secretary_bot покажи рейтинг ресторанов');
+    await tg.send(1, '@secretary_bot сходили в ресторан Забег');
+    expect(tg.messages.size).toBe(0);
+    const prompt = await tg.send(1, '/restaurant');
+    await tg.send(1, 'Забег', { ...prompt, from: from(2) });
+    await tg.send(1, 'Забег', prompt, group, { forward_origin });
+    await tg.send(1, 'Забег', prompt, group, { sender_chat });
+    await tg.send(1, 'Забег', prompt, -555);
+    expect(tg.messages.size).toBe(1);
+    expect(openVisit(group, 'Забег')).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps history, other commands and unrelated callbacks behind auth', async () => {
+    const tg = telegram();
     const survey = await tg.send(99, '/restaurant Кафе');
     const a = await tg.join(1, survey.message_id);
     const before = tg.messages.size;
-    await tg.send(1, 'Другой ресторан', prompt);
-    await tg.send(1, '/restaurant Другой ресторан');
     await tg.send(1, '/restaurants', tg.messages.get(a));
+    await tg.send(1, '/restaurants@secretary_bot Кафе');
     await tg.send(1, '/whoami');
     await tg.send(1, '@secretary_bot привет');
     await tg.send(1, 'Сколько стоит обед?', survey);
     expect(tg.messages.size).toBe(before);
-    expect(openVisit(group, 'Другой ресторан')).toBeUndefined();
     expect(create).not.toHaveBeenCalled();
-    for (const data of ['rest:finish', 'rest:cancel', 'rest:confirm-cancel', 'rest:confirm-finish',
-      'rest:resume', 'rest:future', 'rest:score:0:9', 'm:x:1', 'e:confirm']) {
+    for (const data of ['rest:finish', 'rest:cancel']) {
+      expect(await tg.tap(1, survey, data)).toContain('автор');
+    }
+    for (const data of ['rest:future', 'rest:score:0:9', 'm:x:1', 'e:confirm']) {
       expect(await tg.tap(1, survey, data)).toBe('Нет доступа.');
     }
     expect(openVisit(group, 'Кафе')).toBeDefined();
@@ -358,7 +437,7 @@ describe('restaurant surveys in the Telegram group', () => {
   it('respects the existing auth gate, group scope, cancellation and chat isolation', async () => {
     const tg = telegram();
     ensureAdmin(99);
-    await tg.send(1, '/restaurant Кафе', undefined, -888);
+    await tg.send(1, '/restaurants', undefined, -888);
     expect(tg.messages.size).toBe(0);
     expect((await tg.send(99, '/restaurant Кафе', undefined, 99)).text).toContain('в группе');
     const survey = await tg.send(1, '/restaurant Кафе');

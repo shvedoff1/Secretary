@@ -12,26 +12,61 @@ import { senderName } from '../flows/assist.js';
 import { isForwarded } from '../forwarded.js';
 import { canManageChat } from '../permissions.js';
 import { traceRestaurantJoin } from '../restaurantTrace.js';
+import { mentionsBotViaEntity } from '../triggers.js';
 
 const stale = 'Эта кнопка устарела. Нажми «Оценить» под актуальным опросом.';
 const voteButton = /^rest:(?:join|score:[0-4]:[1-5]|back:[1-6]|mine|skip|keep)$/;
+const surveyControl = /^rest:(?:finish|cancel|confirm-finish|confirm-cancel|resume)$/;
 
-/** Restricted group members can use only voting controls on the bot's own
- * messages. Neither the name prompt nor any general handler is reachable here. */
-export async function tryRestaurantVote(ctx: Context): Promise<boolean> {
+// A direct ping can start a poll without sending the message to the assistant.
+// An empty name asks the sender for one. Unrelated requests return undefined.
+function pollNameFromMention(ctx: Context): string | undefined {
+  const text = ctx.message?.text;
+  if (!text || !mentionsBotViaEntity(ctx)) return;
+  const request = text.replace(/@\w+/g, tag => tag.toLowerCase() === `@${ctx.me.username.toLowerCase()}` ? '' : tag)
+    .replace(/\s+/gu, ' ').replace(/^[\s,!:]+|[\s,.!?]+$/gu, '');
+  const direct = /^(?:давай(?:те)? )?(?:запиши|запишем|добавь|добавим|оценим|(?:создай|начни) опрос (?:про|для|по)) /iu;
+  const visit = /^(?:мы )?(?:сходили|были) в /iu;
+  const record = /[,!.]? (?:давай(?:те)? )?(?:его )?(?:запишем|запиши|оценим|добавим|добавь)$/iu;
+  let place: string;
+  if (direct.test(request)) place = request.replace(direct, '');
+  else if (visit.test(request) && record.test(request)) place = request.replace(visit, '').replace(record, '');
+  else return;
+  const match = /^(?:ресторан[аеу]?|кафе)(?:[: ]+(.+))?$/iu.exec(place);
+  return match ? match[1] ?? '' : undefined;
+}
+
+/** Consume only group poll actions here. Other commands, history and the assistant
+ * stay behind normal auth. The stored author owns the survey controls. */
+export async function tryGroupRestaurantPoll(ctx: Context): Promise<boolean> {
   if (!ctx.from || ctx.from.is_bot || !ctx.chat) return false;
   const { data, message } = ctx.callbackQuery ?? {};
   if (data) {
-    if (!voteButton.test(data) || message?.from?.id !== ctx.me.id || isForwarded(message)) return false;
-    await restaurantButton(ctx, 'vote');
+    if ((!voteButton.test(data) && !surveyControl.test(data)) ||
+        message?.from?.id !== ctx.me.id || isForwarded(message)) return false;
+    await restaurantButton(ctx, 'poll');
     return true;
   }
+  if (!ctx.message?.text || ctx.message.sender_chat || isForwarded(ctx.message)) return false;
+  const start = async (name: string) => {
+    await restaurantRequest(ctx, 'start', name, { onlyRepostOwn: true });
+    return true;
+  };
+  if (ctx.hasCommand('restaurant')) return start(ctx.match);
+  if (ctx.message.text.startsWith('/')) return false;
   const reply = directReply(ctx);
-  if (!reply || ctx.message?.sender_chat || reply.target.text === NAME_PROMPT) return false;
-  const review = reviewForMessage(ctx.chat.id, reply.target.message_id);
-  if (!review || review.user_id !== ctx.from.id) return false;
-  await handleComment(ctx, review, reply.text);
-  return true;
+  if (reply) {
+    if (reply.target.text === NAME_PROMPT) return start(reply.text);
+    const review = reviewForMessage(ctx.chat.id, reply.target.message_id);
+    if (review) {
+      if (review.user_id !== ctx.from.id) return false;
+      await handleComment(ctx, review, reply.text);
+      return true;
+    }
+    if (reply.target.text?.startsWith(BALLOT_PREFIX)) return false;
+  }
+  const name = pollNameFromMention(ctx);
+  return name === undefined ? false : start(name);
 }
 
 async function answer(ctx: Context, text?: string, alert = false): Promise<void> {
@@ -142,7 +177,7 @@ export function handleRestaurantCallback(ctx: Context): Promise<void> {
   return restaurantButton(ctx, 'full');
 }
 
-async function restaurantButton(ctx: Context, access: 'vote' | 'full'): Promise<void> {
+async function restaurantButton(ctx: Context, access: 'poll' | 'full'): Promise<void> {
   traceRestaurantJoin(ctx, 'routed');
   const message = ctx.callbackQuery?.message;
   const data = ctx.callbackQuery?.data;
@@ -160,7 +195,7 @@ async function restaurantButton(ctx: Context, access: 'vote' | 'full'): Promise<
   const chatId = ctx.chat.id;
   const visit = visitForMessage(chatId, message.message_id);
   if (visit?.status === 'open') {
-    if (access === 'vote' && data !== 'rest:join') return answer(ctx, stale);
+    if (access === 'poll' && data !== 'rest:join' && !surveyControl.test(data)) return answer(ctx, stale);
     return handleSurveyButton(ctx, visit, data);
   }
   traceRestaurantJoin(ctx, visit ? 'inactive_survey' : 'missing_survey');

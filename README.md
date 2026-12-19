@@ -301,9 +301,10 @@ Then just talk:
 ## Restaurant ratings in groups
 
 Each group has its own restaurant history in the existing SQLite database.
-Migration 039 runs at startup. Splid is optional. The usual access rules apply.
-Choose a chat mode when adding the bot or enable `/trust <chatId> on` as a bot
-admin so everyone in the group can participate.
+Migration 039 runs at startup. Everyone in the group can rate a restaurant
+in an open poll, even without Splid, group trust or personal approval. Voting
+grants no other access. Starting a poll and querying the rankings still
+require normal bot access.
 
 1. Send `@bot сходили в ресторан «Маяк», давай его запишем` or `/restaurant Маяк`.
    With no name, the bot asks for one. The slash commands work without a model call.

@@ -13,7 +13,26 @@ import { isForwarded } from '../forwarded.js';
 import { canManageChat } from '../permissions.js';
 import { traceRestaurantJoin } from '../restaurantTrace.js';
 
-const stale = 'Эта кнопка устарела. Открой актуальный опрос через /restaurants.';
+const stale = 'Эта кнопка устарела. Нажми «Оценить» под актуальным опросом.';
+const voteButton = /^rest:(?:join|score:[0-4]:[1-5]|back:[1-6]|mine|skip|keep)$/;
+
+/** Restricted group members can use only voting controls on the bot's own
+ * messages. Neither the name prompt nor any general handler is reachable here. */
+export async function tryRestaurantVote(ctx: Context): Promise<boolean> {
+  if (!ctx.from || ctx.from.is_bot || !ctx.chat) return false;
+  const { data, message } = ctx.callbackQuery ?? {};
+  if (data) {
+    if (!voteButton.test(data) || message?.from?.id !== ctx.me.id || isForwarded(message)) return false;
+    await restaurantButton(ctx, 'vote');
+    return true;
+  }
+  const reply = directReply(ctx);
+  if (!reply || ctx.message?.sender_chat || reply.target.text === NAME_PROMPT) return false;
+  const review = reviewForMessage(ctx.chat.id, reply.target.message_id);
+  if (!review || review.user_id !== ctx.from.id) return false;
+  await handleComment(ctx, review, reply.text);
+  return true;
+}
 
 async function answer(ctx: Context, text?: string, alert = false): Promise<void> {
   try {
@@ -119,7 +138,11 @@ async function handleSurveyButton(ctx: Context, visit: Visit, data: string): Pro
   if (!cancel) await showRestaurant(ctx, { visitId: visit.id });
 }
 
-export async function handleRestaurantCallback(ctx: Context): Promise<void> {
+export function handleRestaurantCallback(ctx: Context): Promise<void> {
+  return restaurantButton(ctx, 'full');
+}
+
+async function restaurantButton(ctx: Context, access: 'vote' | 'full'): Promise<void> {
   traceRestaurantJoin(ctx, 'routed');
   const message = ctx.callbackQuery?.message;
   const data = ctx.callbackQuery?.data;
@@ -136,13 +159,16 @@ export async function handleRestaurantCallback(ctx: Context): Promise<void> {
   }
   const chatId = ctx.chat.id;
   const visit = visitForMessage(chatId, message.message_id);
-  if (visit?.status === 'open') return handleSurveyButton(ctx, visit, data);
+  if (visit?.status === 'open') {
+    if (access === 'vote' && data !== 'rest:join') return answer(ctx, stale);
+    return handleSurveyButton(ctx, visit, data);
+  }
   traceRestaurantJoin(ctx, visit ? 'inactive_survey' : 'missing_survey');
   const review = reviewForMessage(chatId, message.message_id);
   if (!review) return answer(ctx, stale);
   if (review.user_id !== ctx.from.id) return answer(ctx, 'Это чужая анкета. Нажми «Оценить» под общим опросом.');
   const parent = visitForReview(review);
-  if (data === 'rest:mine' && review.step >= COMMENT_STEP) {
+  if (data === 'rest:mine' && review.step >= COMMENT_STEP && (parent.status === 'open' || access === 'full')) {
     return answer(ctx, criteria.map(([column, label]) => `${label} — ${review[column]}`).join('\n'), true);
   }
   if (parent.status !== 'open') return answer(ctx, 'Опрос уже закрыт.');
@@ -161,13 +187,21 @@ export async function handleRestaurantCallback(ctx: Context): Promise<void> {
   return answer(ctx, stale);
 }
 
+function directReply(ctx: Context) {
+  const target = ctx.message?.reply_to_message;
+  const text = ctx.message?.text;
+  if (!target || target.chat.id !== ctx.chat?.id || target.from?.id !== ctx.me.id || !text || text.startsWith('/') ||
+      isForwarded(ctx.message) || isForwarded(target)) return;
+  return { target, text };
+}
+
 /** Only direct replies to the bot's question belong here. Never use a chat-wide
  * "next message" slot, or pass a review through the expense / assistant flow. */
 export async function onRestaurantReply(ctx: Context, next: NextFunction): Promise<void> {
-  const target = ctx.message?.reply_to_message;
-  const text = ctx.message?.text;
-  if (!ctx.chat || !ctx.from || !target || target.from?.id !== ctx.me.id || !text ||
-      text.startsWith('/') || ctx.chat.type === 'private' || isForwarded(ctx.message)) return next();
+  if (!ctx.chat || !ctx.from || ctx.chat.type === 'private') return next();
+  const reply = directReply(ctx);
+  if (!reply) return next();
+  const { target, text } = reply;
   if (target.text === NAME_PROMPT) return restaurantRequest(ctx, 'start', text);
   const review = reviewForMessage(ctx.chat.id, target.message_id);
   if (!review) {
@@ -179,9 +213,13 @@ export async function onRestaurantReply(ctx: Context, next: NextFunction): Promi
     await ctx.reply('Оставь комментарий в своей анкете. Её можно открыть кнопкой «Оценить».');
     return;
   }
+  return handleComment(ctx, review, text);
+}
+
+async function handleComment(ctx: Context, review: Review, text: string): Promise<void> {
   const visit = visitForReview(review);
   if (visit.status !== 'open') {
-    await ctx.reply('Этот опрос уже закрыт. Итоги — /restaurants.');
+    await ctx.reply('Этот опрос уже закрыт.');
   } else if (review.step !== COMMENT_STEP) {
     await ctx.reply(review.step === SUBMITTED
       ? 'Анкета уже принята. Для правки нажми «Изменить ответы».'

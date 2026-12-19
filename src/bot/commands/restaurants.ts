@@ -110,6 +110,7 @@ export async function showRestaurant(ctx: Context, filter: { name: string } | { 
 
 export async function restaurantRequest(
   ctx: Context, action: 'start' | 'ranking', rawName?: string | null,
+  options?: { onlyRepostOwn?: boolean },
 ): Promise<void> {
   if (!ctx.chat || !ctx.from) return;
   if (ctx.chat.type !== 'group' && ctx.chat.type !== 'supergroup') {
@@ -149,6 +150,13 @@ export async function restaurantRequest(
   // The runner serializes a chat. Publish the binding only once Telegram
   // accepted the new message, so a failed send leaves the old controls usable.
   const old = openVisit(chatId, name);
+  if (old && options?.onlyRepostOwn && old.author_id !== ctx.from.id) {
+    await ctx.reply(`Опрос «${old.name}» уже идёт. Нажми «Оценить» под исходным сообщением.`, {
+      ...noPreview,
+      reply_parameters: { message_id: old.message_id, allow_sending_without_reply: true },
+    });
+    return;
+  }
   const card = surveyCard(old?.name ?? name, old);
   const sent = await ctx.reply(card.text, card.markup);
   publishVisit(chatId, name, ctx.from.id, sent.message_id);

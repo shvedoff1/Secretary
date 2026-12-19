@@ -22,7 +22,7 @@ import { cmdCalendar } from './commands/calendar.js';
 import { cmdFlight } from './commands/flight.js';
 import { cmdPoi, cmdDelPoi } from './commands/poi.js';
 import { cmdRestaurant, cmdRestaurants } from './commands/restaurants.js';
-import { handleRestaurantCallback, onRestaurantReply, tryRestaurantVote } from './handlers/onRestaurant.js';
+import { handleRestaurantCallback, onRestaurantReply, tryGroupRestaurantPoll } from './handlers/onRestaurant.js';
 import { traceRestaurantJoin } from './restaurantTrace.js';
 import { cmdSlang } from './commands/lexicon.js';
 import { cmdRules } from './commands/rules.js';
@@ -102,9 +102,9 @@ export function buildBot(token: string): Bot {
   bot.on('inline_query', onInlineQuery);
   bot.on('chosen_inline_result', onChosenInlineResult);
 
-  // Voting is a terminal fallback. A voter without general access never reaches
-  // the command, message, reaction or poll management routes below.
-  bot.use((ctx, next) => authGate(ctx, next, tryRestaurantVote));
+  // Group polls are handled directly without opening the general command,
+  // assistant or reaction routes below to participants without bot access.
+  bot.use((ctx, next) => authGate(ctx, next, tryGroupRestaurantPoll));
 
   // Light auto-reactions: with a small probability, drop a random positive
   // reaction on a message. Runs for any message type that passed the gate, then

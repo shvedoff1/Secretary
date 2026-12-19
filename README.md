@@ -301,13 +301,15 @@ Then just talk:
 ## Restaurant ratings in groups
 
 Each group has its own restaurant history in the existing SQLite database.
-Migration 039 runs at startup. Everyone in the group can rate a restaurant
-in an open poll, even without Splid, group trust or personal approval. Voting
-grants no other access. Starting a poll and querying the rankings still
-require normal bot access.
+Migration 039 runs at startup. Any group member can start a poll, fill in
+their own ballot and manage polls they created, even without Splid, group
+trust or personal approval. Looking up the rankings with `/restaurants`
+and using the general assistant still require normal bot access.
 
 1. Send `@bot сходили в ресторан «Маяк», давай его запишем` or `/restaurant Маяк`.
-   With no name, the bot asks for one. The slash commands work without a model call.
+   With no name, the bot asks for one. Reply directly with the name.
+   For participants without general access, explicit pings like this one
+   and `@bot запиши ресторан Маяк` are handled locally without a model call.
 2. Each diner taps **Оценить**. The bot posts an individual form in the group,
    editable only by that person's Telegram account. Rate overall impression,
    service, uniqueness, taste and interior from 1 to 5. Reply to your form with
@@ -319,7 +321,9 @@ require normal bot access.
    Cancelled and open visits never count.
 4. `/restaurants` lists the standings and open polls. `/restaurants Маяк` shows
    category averages and signed comments. Repeating `/restaurant Маяк` resumes
-   the open visit, including after a restart. Once it closes, the same command
+   the open visit, including after a restart. If a guest requests another
+   member's open poll, the bot points back to the original message and keeps
+   its controls in place. Once it closes, the same command
    starts the next visit. Names ignore case and extra spaces. Include a branch
    or address to distinguish locations.
 

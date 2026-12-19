@@ -22,7 +22,7 @@ import { cmdCalendar } from './commands/calendar.js';
 import { cmdFlight } from './commands/flight.js';
 import { cmdPoi, cmdDelPoi } from './commands/poi.js';
 import { cmdRestaurant, cmdRestaurants } from './commands/restaurants.js';
-import { handleRestaurantCallback, onRestaurantReply } from './handlers/onRestaurant.js';
+import { handleRestaurantCallback, onRestaurantReply, tryRestaurantVote } from './handlers/onRestaurant.js';
 import { traceRestaurantJoin } from './restaurantTrace.js';
 import { cmdSlang } from './commands/lexicon.js';
 import { cmdRules } from './commands/rules.js';
@@ -102,8 +102,9 @@ export function buildBot(token: string): Bot {
   bot.on('inline_query', onInlineQuery);
   bot.on('chosen_inline_result', onChosenInlineResult);
 
-  // Default-deny gate (lets /start, /help, /request through for everyone).
-  bot.use(authGate);
+  // Voting is a terminal fallback. A voter without general access never reaches
+  // the command, message, reaction or poll management routes below.
+  bot.use((ctx, next) => authGate(ctx, next, tryRestaurantVote));
 
   // Light auto-reactions: with a small probability, drop a random positive
   // reaction on a message. Runs for any message type that passed the gate, then

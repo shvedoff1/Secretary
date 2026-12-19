@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, Update, UserFromGetMe } from 'grammy/types';
 import type { Transformer } from 'grammy';
 import { buildBot } from '../src/bot/bot.js';
-import { setChatTrusted } from '../src/db/repos/chatSettings.repo.js';
+import { isChatTrusted, setChatTrusted } from '../src/db/repos/chatSettings.repo.js';
 import { addChatAdmin } from '../src/db/repos/chatAdmin.repo.js';
-import { ensureAdmin } from '../src/db/repos/users.repo.js';
+import { ensureAdmin, getUser } from '../src/db/repos/users.repo.js';
 import { closeDb } from '../src/db/client.js';
 import { migrate } from '../src/db/migrate.js';
 import {
@@ -26,16 +26,16 @@ vi.mock('../src/llm/client.js', () => ({ getAnthropic: () => ({ messages: { crea
 const group = -100123;
 const me = { id: 987, is_bot: true, username: 'secretary_bot', first_name: 'Secretary' } as UserFromGetMe;
 const from = (id: number) => ({ id, is_bot: false, first_name: id === 1 ? 'Аня' : 'Борис' });
-const chat = (id: number) => ({ id, type: id < 0 ? 'supergroup' : 'private', title: 'Группа' });
 
 // Drive the real grammY middleware, auth, router and SQLite. Only the two
 // network boundaries are fake. Snapshot messages like Telegram does, so we
 // can replay an old button even after an edit.
-function telegram() {
+function telegram(groupType: 'group' | 'supergroup' = 'supergroup', lastId = 0) {
+  const chat = (id: number) => ({ id, type: id < 0 ? groupType : 'private', title: 'Группа' });
   const bot = buildBot('test');
   bot.botInfo = me;
   const messages = new Map<number, Message.TextMessage>();
-  let seq = 0;
+  let seq = lastId;
   let callbackText = '';
   let failEdit = false;
   type Payload = Partial<Message.TextMessage> & { chat_id?: number };
@@ -61,13 +61,13 @@ function telegram() {
   function latest() {
     return [...messages.values()].at(-1)!;
   }
-  async function send(user: number, text: string, replyTo?: Message, chatId = group) {
+  async function send(user: number, text: string, replyTo?: Message, chatId = group, extra: Partial<Message> = {}) {
     const first = text.split(' ')[0]!;
     const type = first.startsWith('/') ? 'bot_command' : first.startsWith('@') ? 'mention' : null;
     await bot.handleUpdate({ update_id: ++seq, message: {
       message_id: seq, date: 1, chat: chat(chatId), from: from(user), text,
       is_topic_message: true, message_thread_id: 31, reply_to_message: replyTo,
-      entities: type ? [{ type, offset: 0, length: first.length }] : [],
+      entities: type ? [{ type, offset: 0, length: first.length }] : [], ...extra,
     } } as Update);
     return latest();
   }
@@ -105,13 +105,13 @@ describe('restaurant join diagnostics', () => {
     const stages = () => info.mock.calls.filter(([, msg]) => msg === 'restaurant join').map(([data]) => data);
     const expected = (...names: string[]) => names.map(stage => ({ stage }));
     setChatTrusted(group, false);
-    expect(await tg.tap(2, survey, 'rest:join')).toBe('Нет доступа.');
+    expect(await tg.tap(2, { ...survey, from: from(1) }, 'rest:join')).toBe('Нет доступа.');
     expect(stages()).toEqual(expected('received', 'auth_check', 'denied'));
-    setChatTrusted(group, true);
     info.mockClear();
     expect(await tg.tap(2, { ...survey, reply_markup: undefined }, 'rest:join')).toContain('устарела');
     expect(stages()).toEqual(expected('received', 'auth_check', 'routed', 'missing_keyboard', 'acknowledged'));
-    const current = await tg.send(1, '/restaurant Test');
+    ensureAdmin(99);
+    const current = await tg.send(99, '/restaurant Test');
     info.mockClear();
     await tg.tap(2, survey, 'rest:join');
     expect(stages()).toContainEqual({ stage: 'missing_survey' });
@@ -137,6 +137,108 @@ describe('restaurant join diagnostics', () => {
     expect(warn.mock.calls).toEqual([[{ stage: 'failed', reason: 'forbidden' }, 'restaurant join']]);
     expect(error).not.toHaveBeenCalled();
     expect(visitProgress(openVisit(group, 'Test')!).total).toBe(0);
+  });
+});
+
+describe('restaurant participation without general bot access', () => {
+  beforeEach(() => {
+    ensureAdmin(99);
+    setChatTrusted(group, false);
+  });
+
+  it('accepts a single guest on an existing basic-group poll after a bot restart', async () => {
+    const survey = await telegram('group').send(99, '/restaurant Соло');
+    const tg = telegram('group', survey.message_id);
+    tg.messages.set(survey.message_id, survey);
+    const id = await tg.join(1, survey.message_id);
+    expect(tg.messages.get(id)?.text).toContain('Общее впечатление');
+    await tg.scores(1, id, 5);
+    await tg.tap(1, id, 'rest:skip');
+    await tg.tap(99, survey, 'rest:finish');
+    expect(restaurantRatings(group)).toMatchObject([{ reviews: 1, score: 5 }]);
+  });
+
+  it('lets two guests resume, score, comment, revise and skip on an existing poll without granting access', async () => {
+    const tg = telegram();
+    const id = (await tg.send(99, '/restaurant Маяк')).message_id;
+    const visit = openVisit(group, 'Маяк')!;
+    const draft = await tg.join(1, id);
+    await tg.tap(1, draft, 'rest:score:0:1');
+    const a = await tg.join(1, id);
+    expect(tg.messages.get(a)?.text).toContain('Обслуживание');
+    const b = await tg.join(2, id);
+    await tg.tap(1, a, 'rest:back:1');
+    await tg.scores(1, a, 5);
+    await tg.scores(2, b, 3);
+    expect(await tg.tap(1, a, 'rest:mine')).toContain('Вкус — 5');
+    await tg.send(1, 'Отлично', tg.messages.get(a));
+    await tg.tap(1, a, 'rest:back:6');
+    await tg.tap(1, a, 'rest:keep');
+    await tg.tap(2, b, 'rest:skip');
+    expect(visitProgress(visit)).toEqual({ total: 2, ready: 2 });
+    expect(reviewForUser(visit, 1)?.comment).toBe('Отлично');
+    expect(reviewForUser(visit, 2)?.comment).toBeNull();
+    await tg.tap(99, id, 'rest:finish');
+    expect(restaurantRatings(group)).toMatchObject([{ reviews: 2, score: 4 }]);
+    expect(await tg.tap(1, a, 'rest:back:6')).toContain('закрыт');
+    expect(await tg.tap(1, a, 'rest:mine')).toContain('закрыт');
+    expect(isChatTrusted(group)).toBe(false);
+    expect(getUser(1)).toBeUndefined();
+    expect(getUser(2)).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps commands, poll creation by reply, controls and unrelated callbacks behind auth', async () => {
+    const tg = telegram();
+    const prompt = await tg.send(99, '/restaurant');
+    const survey = await tg.send(99, '/restaurant Кафе');
+    const a = await tg.join(1, survey.message_id);
+    const before = tg.messages.size;
+    await tg.send(1, 'Другой ресторан', prompt);
+    await tg.send(1, '/restaurant Другой ресторан');
+    await tg.send(1, '/restaurants', tg.messages.get(a));
+    await tg.send(1, '/whoami');
+    await tg.send(1, '@secretary_bot привет');
+    await tg.send(1, 'Сколько стоит обед?', survey);
+    expect(tg.messages.size).toBe(before);
+    expect(openVisit(group, 'Другой ресторан')).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    for (const data of ['rest:finish', 'rest:cancel', 'rest:confirm-cancel', 'rest:confirm-finish',
+      'rest:resume', 'rest:future', 'rest:score:0:9', 'm:x:1', 'e:confirm']) {
+      expect(await tg.tap(1, survey, data)).toBe('Нет доступа.');
+    }
+    expect(openVisit(group, 'Кафе')).toBeDefined();
+  });
+
+  it('requires an original group keyboard and an owned, current ballot for edits and comments', async () => {
+    const tg = telegram();
+    const survey = await tg.send(99, '/restaurant Тест');
+    const visit = openVisit(group, 'Тест')!;
+    const forward_origin = { type: 'user' as const, date: 1, sender_user: from(2) };
+    expect(await tg.tap(1, { ...survey, forward_origin }, 'rest:join')).toBe('Нет доступа.');
+    await tg.tap(1, { ...survey, chat: { id: 1, type: 'private', first_name: 'Аня' } }, 'rest:join');
+    expect(tg.latest().text).toContain('Доступ закрыт');
+    expect(await tg.tap(1, { ...survey, chat: { id: -555, type: 'group', title: 'Другая' } }, 'rest:join')).toContain('устарела');
+    expect(visitProgress(visit).total).toBe(0);
+    const a = await tg.join(1, survey.message_id);
+    expect(await tg.tap(2, a, 'rest:score:0:1')).toContain('чужая');
+    await tg.scores(1, a, 4);
+    expect(await tg.tap(2, a, 'rest:mine')).toContain('чужая');
+    const form = tg.messages.get(a)!;
+    await tg.send(2, 'Чужой ответ', form);
+    await tg.send(1, 'Пересылка', form, group, { forward_origin });
+    await tg.send(1, 'Анонимно', form, group, { sender_chat: form.chat });
+    await tg.send(1, '/restaurant Новый', form);
+    await tg.send(1, 'Другой чат', form, -555);
+    await tg.send(1, 'Подмена', { ...form, from: from(2) });
+    expect(reviewForUser(visit, 1)).toMatchObject({ impression: 4, step: 5, comment: null });
+    await tg.tap(99, survey.message_id, 'rest:cancel');
+    await tg.tap(99, survey.message_id, 'rest:confirm-cancel');
+    await tg.send(1, 'Поздно', form);
+    expect(await tg.tap(1, a, 'rest:skip')).toContain('закрыт');
+    expect(await tg.tap(2, survey, 'rest:join')).toContain('устарела');
+    expect(visitProgress(visit)).toEqual({ total: 1, ready: 0 });
+    expect(create).not.toHaveBeenCalled();
   });
 });
 

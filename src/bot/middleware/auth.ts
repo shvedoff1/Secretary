@@ -7,16 +7,18 @@ import { traceRestaurantJoin } from '../restaurantTrace.js';
 const EXEMPT = /^\/(start|help|request)(@\w+)?\b/;
 
 /**
- * Default-deny gate. Only approved users pass; everyone else is blocked from all
- * handlers except /start, /help, /request. Keeps the bot from being abused.
+ * Default-deny gate. Apart from /start, /help, /request, only approved users
+ * and configured groups can enter the general handler chain.
  *
  * Exception: a *configured* group is a trusted shared space, so every participant
  * there can use the bot. "Configured" means the admin either connected Splid via
  * /group, or explicitly trusted the chat (picked a mode from the "bot was added"
- * DM notification / ran /mode). The gate still protects DMs and any group nobody
- * ever set up — a randomly-joined chat stays silent.
+ * DM notification / ran /mode). A restricted group action can consume an update
+ * without granting access to the rest of the bot. It never receives next.
  */
-export async function authGate(ctx: Context, next: NextFunction): Promise<void> {
+export async function authGate(
+  ctx: Context, next: NextFunction, restrictedAction?: (ctx: Context) => Promise<boolean>,
+): Promise<void> {
   traceRestaurantJoin(ctx, 'auth_check');
   const uid = ctx.from?.id;
   if (!uid) return; // channel posts, etc.
@@ -40,6 +42,7 @@ export async function authGate(ctx: Context, next: NextFunction): Promise<void> 
       await next();
       return;
     }
+    if ((ctx.chat.type === 'group' || ctx.chat.type === 'supergroup') && await restrictedAction?.(ctx)) return;
   }
 
   // Block silently in groups; nudge in private chats.

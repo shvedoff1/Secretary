@@ -2,7 +2,7 @@ import { InlineKeyboard, type Context } from 'grammy';
 import { loadConfig } from '../../config.js';
 import { getTimezone } from '../../db/repos/chatSettings.repo.js';
 import {
-  COMMENT_STEP, MIN_REVIEWS, SUBMITTED, criteria, openRestaurants, openVisit, publishVisit,
+  COMMENT_STEP, SUBMITTED, criteria, openRestaurants, openVisit, publishVisit,
   restaurantComments, restaurantName, restaurantRatings, visitProgress,
   type Rating, type Review, type Visit,
 } from '../../db/repos/restaurant.repo.js';
@@ -22,9 +22,9 @@ export function surveyCard(name: string, visit?: Visit) {
     ...criteria.map(([, label], i) => `${i + 1}. ${label}`),
     '6. Общий комментарий (по желанию)',
     '',
-    'Нажмите «Оценить» каждый со своего аккаунта. Бот откроет каждому свою анкету здесь в чате.',
-    `Готовых анкет — ${ready} (нужно хотя бы ${MIN_REVIEWS}). Заполняют — ${total - ready}.`,
-    'Завершить опрос может автор или администратор бота.',
+    'Нажми «Оценить», чтобы открыть свою анкету. Можно отвечать в одиночку или компанией.',
+    `Готовых анкет — ${ready}. Заполняют — ${total - ready}.`,
+    'После первой готовой анкеты автор или администратор бота может завершить опрос.',
   ].join('\n');
   const keyboard = new InlineKeyboard()
     .text('⭐ Оценить / продолжить', 'rest:join').row()
@@ -39,7 +39,7 @@ export function reviewCard(name: string, person: string, review?: Review) {
   if (step === SUBMITTED) {
     lines.push(
       '✅ Анкета принята. Пока опрос открыт, ответы можно изменить.',
-      'Когда все ответят, автор нажимает «Завершить» под общим опросом.',
+      'Автор может нажать «Завершить» под общим опросом сейчас или дождаться других участников.',
     );
     keyboard.text('Мои оценки', 'rest:mine');
     keyboard.text('Изменить ответы', `rest:back:${step}`);

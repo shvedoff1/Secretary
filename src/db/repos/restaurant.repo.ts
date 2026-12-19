@@ -10,7 +10,7 @@ export const criteria = [
 type Scores<T> = Record<(typeof criteria)[number][0], T>;
 export const COMMENT_STEP = criteria.length;
 export const SUBMITTED = COMMENT_STEP + 1;
-export const MIN_REVIEWS = 2;
+export const MIN_REVIEWS = 1;
 
 export interface Visit {
   id: number;

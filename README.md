@@ -312,8 +312,8 @@ admin so everyone in the group can participate.
    service, uniqueness, taste and interior from 1 to 5. Reply to your form with
    a public comment of up to 1,000 characters or tap **Без комментария**.
    **Мои оценки** shows your scores. You can revise them before the poll closes.
-3. After at least two people submit, the organizer or a bot administrator for
-   this group taps **Завершить** on the shared message. If someone is still
+3. After the first submission, the organizer or a bot administrator for this
+   group can tap **Завершить** or wait for more diners. If someone is still
    filling out a form, the bot asks before closing with just the submitted forms.
    Cancelled and open visits never count.
 4. `/restaurants` lists the standings and open polls. `/restaurants Маяк` shows

@@ -82,7 +82,7 @@ async function handleSurveyButton(ctx: Context, visit: Visit, data: string): Pro
   const { ready, total } = visitProgress(visit);
   const cancel = data === 'rest:cancel' || data === 'rest:confirm-cancel';
   if (!cancel && ready < MIN_REVIEWS) {
-    return answer(ctx, `Готовых анкет — ${ready}. Нужно хотя бы ${MIN_REVIEWS}. После оценок оставьте комментарий или нажмите «Без комментария».`, true);
+    return answer(ctx, 'Нужна хотя бы одна готовая анкета. После пяти оценок оставь комментарий или нажми «Без комментария».', true);
   }
   if (data === 'rest:cancel' || (data === 'rest:finish' && total > ready)) {
     await answer(ctx);

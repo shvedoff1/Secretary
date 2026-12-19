@@ -96,6 +96,21 @@ beforeEach(() => {
 afterEach(closeDb);
 
 describe('restaurant surveys in the Telegram group', () => {
+  it('lets a solo diner finish manually after one complete form and ranks the visit', async () => {
+    const tg = telegram();
+    const id = (await tg.send(1, '/restaurant Соло')).message_id;
+    const ballot = await tg.join(1, id);
+    for (const [i, score] of [5, 4, 3, 5, 4].entries()) {
+      await tg.tap(1, ballot, `rest:score:${i}:${score}`);
+    }
+    expect(await tg.tap(1, id, 'rest:finish')).toContain('хотя бы одна готовая анкета');
+    await tg.tap(1, ballot, 'rest:skip');
+    expect(restaurantRatings(group)).toEqual([]);
+    await tg.tap(1, id, 'rest:finish');
+    expect(tg.latest().text).toContain('4,20 / 5');
+    expect(restaurantRatings(group)).toMatchObject([{ name: 'Соло', reviews: 1, visits: 1, score: 4.2 }]);
+  });
+
   it('handles a ping with no name, independent ballots, a text reply, an explicit skip and final results', async () => {
     const tg = telegram();
     create.mockResolvedValueOnce({
@@ -124,7 +139,9 @@ describe('restaurant surveys in the Telegram group', () => {
     expect(await tg.tap(2, a, 'rest:mine')).toContain('чужая');
     await tg.send(1, 'Ужин за 500, вкусно <3', tg.messages.get(a));
     expect(tg.messages.get(a)?.text).toContain('принята');
-    expect(await tg.tap(1, id, 'rest:finish')).toContain('Нужно хотя бы 2');
+    await tg.tap(1, id, 'rest:finish');
+    expect(tg.messages.get(id)?.text).toContain('Ещё заполняют');
+    await tg.tap(1, id, 'rest:resume');
     await tg.tap(2, b, 'rest:skip');
     expect(restaurantRatings(group)).toEqual([]);
     expect(await tg.tap(2, id, 'rest:finish')).toContain('автор');

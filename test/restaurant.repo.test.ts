@@ -62,10 +62,12 @@ it('weights every completed review equally across visits, preserves individual v
 
 it('survives reopening the database mid-ballot and enforces quorum, range, uniqueness and finality in storage', () => {
   const visit = publishVisit(-3, 'Бар', 1, ++messageId);
+  expect(endVisit(visit, 'closed')).toBe(false);
+  publishReview(visit, 1, 'Guest', ++messageId);
+  expect(endVisit(visit, 'closed')).toBe(false);
   const submitted = rate(visit, 1, 4);
   publishReview(visit, 1, 'Guest', ++messageId);
   expect(visitProgress(visit)).toEqual({ ready: 1, total: 1 });
-  expect(endVisit(visit, 'closed')).toBe(false);
   publishReview(visit, 2, 'Guest', ++messageId);
   const start = reviewForUser(visit, 2)!;
   for (const score of [0, 3.25, 6]) expect(advanceReview(start, { kind: 'score', score })).toBeUndefined();

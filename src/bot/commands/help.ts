@@ -1,6 +1,7 @@
 import type { Context } from 'grammy';
 import { isBotManager, isSupremeAdmin } from '../permissions.js';
 import { MODE_NAMES } from '../../modes.js';
+import { replyLong } from '../../util/telegramText.js';
 
 export async function cmdHelp(ctx: Context): Promise<void> {
   const uid = ctx.from?.id ?? 0;
@@ -46,7 +47,8 @@ export async function cmdHelp(ctx: Context): Promise<void> {
       ]
     : [];
 
-  await ctx.reply(
+  await replyLong(
+    ctx,
     [
       'Что я умею:',
       '• Записывать траты (в групповом чате со Splid): просто напишите «потратил 500 за такси за меня и Колю», пришлите голосовое или фото чека — я покажу превью с кнопками ✅/✏️/❌.',
@@ -74,6 +76,8 @@ export async function cmdHelp(ctx: Context): Promise<void> {
       '/flight — слежки за рейсами (создаются словами: «следи за рейсом K6829, напиши если отменят»); /flight del <id> — снять; /flight check <id> — проверить сейчас',
       '/poi — список мест (кафе, достопримечательности, планы) с ссылками на карту',
       '/delpoi <id> — удалить место',
+      '/restaurant Название — оценить ресторан вместе. Можно и словами «сходили в Маяк, давай запишем». После двух анкет автор может завершить опрос.',
+      '/restaurants — рейтинг чата · /restaurants Название — оценки и комментарии',
       '/ping — пингануть состав; /ping <список> — другой список; /ping show — состав без пинга; редактировать: /ping add|del [список] @ник … или просто скажи «добавь @ника в пинг»',
       '/slang — словечки, которые я подхватил из чата (/slang on|off — говорить ими или нет, /slang clear — сбросить)',
       '/rules — правила поведения в этом чате: /rules add <текст> — задать, /rules del <N> — убрать, /rules clear — очистить',

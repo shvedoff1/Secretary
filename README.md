@@ -298,11 +298,41 @@ Then just talk:
   (needs `OPENAI_API_KEY`).
 - `/remember у нас поездка в Бали` then `@bot где корт поближе?`
 
+## Restaurant ratings in groups
+
+Each group has its own restaurant history in the existing SQLite database.
+Migration 039 runs at startup. Splid is optional. The usual access rules apply.
+Choose a chat mode when adding the bot or enable `/trust <chatId> on` as a bot
+admin so everyone in the group can participate.
+
+1. Send `@bot сходили в ресторан «Маяк», давай его запишем` or `/restaurant Маяк`.
+   With no name, the bot asks for one. The slash commands work without a model call.
+2. Each diner taps **Оценить**. The bot posts an individual form in the group,
+   editable only by that person's Telegram account. Rate overall impression,
+   service, uniqueness, taste and interior from 1 to 5. Reply to your form with
+   a public comment of up to 1,000 characters or tap **Без комментария**.
+   **Мои оценки** shows your scores. You can revise them before the poll closes.
+3. After at least two people submit, the organizer or a bot administrator for
+   this group taps **Завершить** on the shared message. If someone is still
+   filling out a form, the bot asks before closing with just the submitted forms.
+   Cancelled and open visits never count.
+4. `/restaurants` lists the standings and open polls. `/restaurants Маяк` shows
+   category averages and signed comments. Repeating `/restaurant Маяк` resumes
+   the open visit, including after a restart. Once it closes, the same command
+   starts the next visit. Names ignore case and extra spaces. Include a branch
+   or address to distinguish locations.
+
+Every submitted form has equal weight across visits. The score is the mean of
+the five category averages. Sorting uses the unrounded score, then the number
+of forms (higher first), then the normalized name. Only display values are rounded.
+For example, one diner giving all 5s and another giving all 4s yield 4.50 out of 5.
+
 ## Commands
 
 `/start` `/help` `/request` · admin: `/approve <id>` `/deny <id>` · `/group <code>`
 `/members` `/link …` `/whoami` · memory: `/memory` `/remember <text>` `/forget`
 · reminders: `/tasks` `/canceltask <id>` · calendar: `/calendar` (`/calendar add <ics-url> [имя]`, `/calendar del <id>`, `/calendar check`)
+· restaurants — `/restaurant <name>` · `/restaurants [name]`
 · calorie diary: `/food` (`/food вчера|week|month`, `/food 28.09`, `/food 01.09-15.09`, `/food goal 2000`, `/food note была тренировка`)
 · lexicon: `/slang` (`/slang clear`, `/slang on|off`)
 · expense dictionary: `/trata` (`/trata <word>`, `/trata clear`)

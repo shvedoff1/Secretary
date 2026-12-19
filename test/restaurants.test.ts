@@ -1,0 +1,245 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message, Update, UserFromGetMe } from 'grammy/types';
+import type { Transformer } from 'grammy';
+import { buildBot } from '../src/bot/bot.js';
+import { setChatTrusted } from '../src/db/repos/chatSettings.repo.js';
+import { addChatAdmin } from '../src/db/repos/chatAdmin.repo.js';
+import { ensureAdmin } from '../src/db/repos/users.repo.js';
+import { closeDb } from '../src/db/client.js';
+import { migrate } from '../src/db/migrate.js';
+import {
+  openVisit, restaurantRatings, reviewForUser, visitProgress,
+} from '../src/db/repos/restaurant.repo.js';
+import { runAssistant } from '../src/llm/assistant.js';
+
+const create = vi.hoisted(() => {
+  Object.assign(process.env, {
+    BOT_TOKEN: 'test', ANTHROPIC_API_KEY: 'test', ADMIN_TELEGRAM_ID: '99',
+    DATABASE_PATH: ':memory:', LOG_LEVEL: 'error', ENABLE_LEXICON: 'false',
+    ENABLE_MEMORY: 'false', ENABLE_CHIME: 'false',
+  });
+  return vi.fn();
+});
+vi.mock('../src/llm/client.js', () => ({ getAnthropic: () => ({ messages: { create } }) }));
+
+const group = -100123;
+const me = { id: 987, is_bot: true, username: 'secretary_bot', first_name: 'Secretary' } as UserFromGetMe;
+const from = (id: number) => ({ id, is_bot: false, first_name: id === 1 ? 'Аня' : 'Борис' });
+const chat = (id: number) => ({ id, type: id < 0 ? 'supergroup' : 'private', title: 'Группа' });
+
+// Drive the real grammY middleware, auth, router and SQLite. Only the two
+// network boundaries are fake. Snapshot messages like Telegram does, so we
+// can replay an old button even after an edit.
+function telegram() {
+  const bot = buildBot('test');
+  bot.botInfo = me;
+  const messages = new Map<number, Message.TextMessage>();
+  let seq = 0;
+  let callbackText = '';
+  let failEdit = false;
+  type Payload = Partial<Message.TextMessage> & { chat_id?: number };
+  bot.api.config.use((async (_prev: unknown, method: string, payload: Payload) => {
+    if (method === 'answerCallbackQuery') callbackText = payload.text ?? '';
+    if (method === 'sendMessage' || method === 'editMessageText' || method === 'editMessageReplyMarkup') {
+      if (failEdit && method === 'editMessageText') {
+        failEdit = false;
+        throw new Error('message deleted');
+      }
+      const id = method === 'sendMessage' ? ++seq : payload.message_id!;
+      const msg = {
+        ...(messages.get(id) ?? { date: 1, chat: chat(Number(payload.chat_id)), from: me,
+          is_topic_message: true, message_thread_id: payload.message_thread_id }),
+        ...payload, message_id: id, reply_markup: payload.reply_markup,
+      } as Message.TextMessage;
+      expect(msg.text.length).toBeLessThanOrEqual(4096);
+      messages.set(id, msg);
+      return { ok: true, result: msg };
+    }
+    return { ok: true, result: true };
+  }) as Transformer);
+  function latest() {
+    return [...messages.values()].at(-1)!;
+  }
+  async function send(user: number, text: string, replyTo?: Message, chatId = group) {
+    const first = text.split(' ')[0]!;
+    const type = first.startsWith('/') ? 'bot_command' : first.startsWith('@') ? 'mention' : null;
+    await bot.handleUpdate({ update_id: ++seq, message: {
+      message_id: seq, date: 1, chat: chat(chatId), from: from(user), text,
+      is_topic_message: true, message_thread_id: 31, reply_to_message: replyTo,
+      entities: type ? [{ type, offset: 0, length: first.length }] : [],
+    } } as Update);
+    return latest();
+  }
+  async function tap(user: number, target: Message | number, data: string) {
+    callbackText = '';
+    await bot.handleUpdate({ update_id: ++seq, callback_query: {
+      id: String(seq), chat_instance: 'group', from: from(user), data,
+      message: typeof target === 'number' ? messages.get(target)! : target,
+    } } as Update);
+    return callbackText;
+  }
+  async function join(user: number, survey: number) {
+    await tap(user, survey, 'rest:join');
+    return latest().message_id;
+  }
+  async function scores(user: number, ballot: number, value: number) {
+    for (let i = 0; i < 5; i++) await tap(user, ballot, `rest:score:${i}:${value}`);
+  }
+  return { messages, send, tap, join, scores, latest, failEdit: () => { failEdit = true; } };
+}
+
+beforeEach(() => {
+  create.mockReset();
+  migrate();
+  setChatTrusted(group, true);
+});
+afterEach(closeDb);
+
+describe('restaurant surveys in the Telegram group', () => {
+  it('handles a ping with no name, independent ballots, a text reply, an explicit skip and final results', async () => {
+    const tg = telegram();
+    create.mockResolvedValueOnce({
+      stop_reason: 'tool_use', usage: {}, content: [
+        { type: 'tool_use', id: '1', name: 'restaurant', input: { action: 'start', name: null } },
+      ],
+    });
+    const prompt = await tg.send(1, '@secretary_bot сходили в ресторан, давай его запишем');
+    expect(prompt.text).toContain('Как называется ресторан');
+    expect(create.mock.calls[0]![0].tools).toContainEqual(expect.objectContaining({ name: 'restaurant' }));
+    const survey = await tg.send(1, '«Маяк»', prompt);
+    expect(survey.text).toContain('Оцениваем «Маяк»');
+    const id = survey.message_id;
+    const a = await tg.join(1, id);
+    const b = await tg.join(2, id);
+    expect(tg.messages.get(a)?.message_thread_id).toBe(31);
+    const questions = ['Общее впечатление', 'Обслуживание', 'Уникальность', 'Вкус', 'Интерьер'];
+    for (const [i, label] of questions.entries()) {
+      expect(tg.messages.get(a)?.text).toContain(label);
+      expect(tg.messages.get(b)?.text).toContain(label);
+      await tg.tap(1, a, `rest:score:${i}:${i + 1}`);
+      await tg.tap(2, b, `rest:score:${i}:5`);
+    }
+    expect(tg.messages.get(a)?.text).toContain('Общий комментарий');
+    expect(await tg.tap(1, a, 'rest:mine')).toContain('Уникальность — 3');
+    expect(await tg.tap(2, a, 'rest:mine')).toContain('чужая');
+    await tg.send(1, 'Ужин за 500, вкусно <3', tg.messages.get(a));
+    expect(tg.messages.get(a)?.text).toContain('принята');
+    expect(await tg.tap(1, id, 'rest:finish')).toContain('Нужно хотя бы 2');
+    await tg.tap(2, b, 'rest:skip');
+    expect(restaurantRatings(group)).toEqual([]);
+    expect(await tg.tap(2, id, 'rest:finish')).toContain('автор');
+    await tg.tap(1, id, 'rest:finish');
+    const result = tg.latest().text;
+    expect(result).toContain('4,00 / 5');
+    expect(result).toContain('Общее впечатление — 3,00');
+    expect(result).toContain('Обслуживание — 3,50');
+    expect(result).toContain('Интерьер — 5,00');
+    expect(result).toContain('Аня\nУжин за 500, вкусно <3');
+    expect((await tg.send(2, '/restaurants')).text).toContain('1. Маяк — 4,00');
+    expect((await tg.send(2, '/restaurants маяк')).text).toContain('вкусно');
+    expect(await tg.tap(1, survey, 'rest:finish')).toContain('устарела');
+    expect(await tg.tap(2, b, 'rest:back:6')).toContain('закрыт');
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks message ownership, stale steps and forged buttons, and resumes the same survey and draft', async () => {
+    const tg = telegram();
+    const first = await tg.send(1, '/restaurant@secretary_bot Белый   Кролик');
+    const a = await tg.join(1, first.message_id);
+    const old = tg.messages.get(a)!;
+    expect(await tg.tap(2, a, 'rest:score:0:1')).toContain('чужая');
+    expect(await tg.tap(1, a, 'rest:score:0:9')).toContain('устарела');
+    await tg.tap(1, a, 'rest:score:0:1');
+    expect(await tg.tap(1, old, 'rest:score:0:1')).toContain('устарела');
+    const resumed = await tg.send(2, '/restaurant БЕЛЫЙ КРОЛИК');
+    expect(await tg.tap(1, first, 'rest:join')).toContain('устарела');
+    const ballot = await tg.join(1, resumed.message_id);
+    expect(tg.messages.get(ballot)?.text).toContain('Обслуживание');
+    const visit = openVisit(group, 'Белый кролик')!;
+    expect(visit.author_id).toBe(1);
+    expect(visitProgress(visit)).toEqual({ total: 1, ready: 0 });
+    await tg.tap(1, ballot, 'rest:back:1');
+    await tg.scores(1, ballot, 4);
+    await tg.send(2, 'чужой отзыв', tg.messages.get(ballot));
+    await tg.send(1, 'а'.repeat(1001), tg.messages.get(ballot));
+    expect(reviewForUser(visit, 1)).toMatchObject({ impression: 4, step: 5, comment: null });
+    await tg.send(1, 'Класс', tg.messages.get(ballot));
+    await tg.tap(1, ballot, 'rest:back:6');
+    await tg.tap(1, ballot, 'rest:back:5');
+    await tg.tap(1, ballot, 'rest:score:4:2');
+    await tg.tap(1, ballot, 'rest:keep');
+    expect(reviewForUser(visit, 1)).toMatchObject({ interior: 2, step: 6, comment: 'Класс' });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('accepts a manager, warns about a third unfinished form, and excludes it from the ranking', async () => {
+    const tg = telegram();
+    addChatAdmin(group, 9, 99);
+    const id = (await tg.send(1, '/restaurant А')).message_id;
+    for (const user of [1, 2]) {
+      const ballot = await tg.join(user, id);
+      await tg.scores(user, ballot, 5);
+      await tg.tap(user, ballot, 'rest:skip');
+    }
+    const last = await tg.join(3, id);
+    tg.failEdit();
+    await tg.tap(3, last, 'rest:score:0:1');
+    expect(tg.latest().text).toContain('Обслуживание');
+    await tg.tap(9, id, 'rest:finish');
+    expect(tg.messages.get(id)?.text).toContain('Ещё заполняют');
+    await tg.tap(9, id, 'rest:confirm-finish');
+    expect(restaurantRatings(group)[0]).toMatchObject({ reviews: 2, score: 5 });
+  });
+
+  it('respects the existing auth gate, group scope, cancellation and chat isolation', async () => {
+    const tg = telegram();
+    ensureAdmin(99);
+    await tg.send(1, '/restaurant Кафе', undefined, -888);
+    expect(tg.messages.size).toBe(0);
+    expect((await tg.send(99, '/restaurant Кафе', undefined, 99)).text).toContain('в группе');
+    const survey = await tg.send(1, '/restaurant Кафе');
+    const id = survey.message_id;
+    setChatTrusted(-888, true);
+    expect((await tg.send(1, '/restaurants', undefined, -888)).text).not.toContain('Кафе');
+    expect(await tg.tap(1, survey, 'rest:confirm-cancel')).toContain('устарела');
+    await tg.tap(1, id, 'rest:cancel');
+    await tg.tap(1, id, 'rest:resume');
+    expect(openVisit(group, 'Кафе')).toBeDefined();
+    await tg.tap(1, id, 'rest:cancel');
+    await tg.tap(1, id, 'rest:confirm-cancel');
+    expect(openVisit(group, 'Кафе')).toBeUndefined();
+    expect(restaurantRatings(group)).toEqual([]);
+  });
+
+  it('keeps the command guide and a long list within Telegram limits, including for admins', async () => {
+    const tg = telegram();
+    ensureAdmin(99);
+    await tg.send(99, '/help');
+    const help = [...tg.messages.values()].map(m => m.text).join('\n');
+    expect(help).toContain('/restaurant Название');
+    expect(help).toContain('/restaurants');
+    expect(help).toContain('/superadmin');
+    for (let n = 0; n < 45; n++) await tg.send(1, `/restaurant ${'а'.repeat(90)} ${n}`);
+    const before = tg.messages.size;
+    await tg.send(1, '/restaurants');
+    const parts = [...tg.messages.values()].slice(before);
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts[0]?.text).toContain('Ещё голосуем');
+    expect(parts.at(-1)?.text).toContain('оценки и комментарии');
+    expect(create).not.toHaveBeenCalled();
+  });
+});
+
+it.each([
+  { privateChat: true, allowRestaurants: true },
+  { privateChat: false, allowRestaurants: true, mode: 'tutor' as const },
+  { privateChat: false, allowRestaurants: true, splidConnected: true, expenseOnly: true },
+  { privateChat: false },
+])('does not expose restaurant actions outside live group requests (%j)', async overrides => {
+  create.mockResolvedValueOnce({ stop_reason: 'end_turn', usage: {}, content: [{ type: 'text', text: 'ok' }] });
+  await runAssistant({
+    defaultCurrency: 'EUR', members: [], history: [], timezone: 'UTC', senderName: 'Test',
+    splidConnected: false, userContent: 'Привет', ...overrides,
+  }, {} as never);
+  expect(create.mock.calls[0]![0].tools).not.toContainEqual(expect.objectContaining({ name: 'restaurant' }));
+});

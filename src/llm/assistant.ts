@@ -26,6 +26,7 @@ import {
   DOTA_LOOKUP_TOOL,
   SURF_FORECAST_TOOL,
   ADD_POI_TOOL,
+  RESTAURANT_TOOL,
   SPENDING_REPORT_TOOL,
   SUMMARIZE_CHAT_TOOL,
   VIEW_MEDIA_TOOL,
@@ -52,6 +53,7 @@ import {
   DotaLookupZ,
   SurfForecastZ,
   AddPoiZ,
+  RestaurantZ,
   SpendingReportZ,
   SummarizeChatZ,
   ViewMediaZ,
@@ -77,6 +79,7 @@ import {
   type DotaLookupInput,
   type SurfForecastInput,
   type AddPoiInput,
+  type RestaurantInput,
   type SpendingReportInput,
   type SummarizeChatInput,
   type ViewMediaInput,
@@ -151,6 +154,7 @@ export interface AssistantContext {
   allowDota?: boolean;
   /** Expose the add_poi tool (default true; false for scheduled runs). */
   allowPoi?: boolean;
+  allowRestaurants?: boolean;
   /**
    * Expose the summarize_chat tool (recap the chat's raw message log). Read-only
    * like recall_memory, so it stays on for scheduled runs — a recurring «утром
@@ -287,6 +291,7 @@ export interface AssistantHandlers {
 }
 
 export type AssistantResult =
+  | { kind: 'restaurant'; request: RestaurantInput }
   // One turn can yield SEVERAL expenses: a receipt that splits into groups
   // ("всё моё кроме доширака — он Ивану; палки на всех кроме Иры") is decomposed
   // into one expense per group, each previewed/confirmed on its own. `preamble`
@@ -374,6 +379,7 @@ export async function runAssistant(
   // Memory-free is the wider cut (see the field docs): every expense-only scan is
   // memory-free, and so is an addressed turn the caller flagged as spend-shaped.
   const memoryFree = expenseOnly || ctx.memoryFree === true;
+  const enableRestaurants = !expenseOnly && !tutor && ctx.privateChat === false && ctx.allowRestaurants === true;
 
   // Tutor mode keeps only what a study chat needs: memory (exam dates, weak
   // topics), reminders (study schedule) and web search. Everything money/surf/
@@ -411,6 +417,7 @@ export async function runAssistant(
       !expenseOnly && ctx.mode === 'dota' && cfg.ENABLE_DOTA && ctx.allowDota !== false,
     enableSurf: !expenseOnly && !tutor && cfg.ENABLE_SURF,
     enablePoi: !expenseOnly && !tutor && ctx.allowPoi !== false,
+    enableRestaurants,
     enableSpending: !expenseOnly && !tutor && ctx.splidConnected,
     // Recapping the log is read-only, so (like recall_memory) it survives scheduled
     // runs; a tutor room has no chatter to recap, and without the log there is
@@ -632,6 +639,17 @@ export async function runAssistant(
         .join('')
         .trim();
       return { kind: 'expense', inputs, preamble: preamble || null };
+    }
+
+    // Let Telegram render the poll or exact ranking directly. The model
+    // cannot supply chat/user ids, votes, or a request to close a survey.
+    const restaurant = enableRestaurants && res.content.find(
+      (b): b is Anthropic.ToolUseBlock => b.type === 'tool_use' && b.name === RESTAURANT_TOOL,
+    );
+    if (restaurant) {
+      const parsed = RestaurantZ.safeParse(restaurant.input);
+      if (parsed.success) return { kind: 'restaurant', request: parsed.data };
+      return { kind: 'text', text: 'Укажи название после /restaurant или открой рейтинг через /restaurants.', toned: true };
     }
 
     // spending_report short-circuits too: the handler returns ready, exact,

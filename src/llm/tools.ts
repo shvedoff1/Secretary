@@ -16,6 +16,7 @@ import {
   dotaLookupJsonSchema,
   surfForecastJsonSchema,
   addPoiJsonSchema,
+  restaurantJsonSchema,
   spendingReportJsonSchema,
   summarizeChatJsonSchema,
   viewMediaJsonSchema,
@@ -42,6 +43,7 @@ export const WATCH_FLIGHT_TOOL = 'watch_flight';
 export const DOTA_LOOKUP_TOOL = 'dota_lookup';
 export const SURF_FORECAST_TOOL = 'surf_forecast';
 export const ADD_POI_TOOL = 'add_poi';
+export const RESTAURANT_TOOL = 'restaurant';
 export const SPENDING_REPORT_TOOL = 'spending_report';
 export const SUMMARIZE_CHAT_TOOL = 'summarize_chat';
 export const VIEW_MEDIA_TOOL = 'view_media';
@@ -103,6 +105,8 @@ export interface ToolOptions {
   enableSurf?: boolean;
   /** Expose the add_poi tool. Default true; disabled for scheduled runs. */
   enablePoi?: boolean;
+  /** Opt in only on a live request from a group member. */
+  enableRestaurants?: boolean;
   /** Expose the spending_report tool. Only where a Splid group is connected (it
    *  reads expenses/balances back from the group). Stays on for scheduled runs so
    *  a recurring "сводка трат в 9 утра" task can produce the digest. */
@@ -277,6 +281,15 @@ export function buildTools(opts: ToolOptions): Anthropic.ToolUnion[] {
       description:
         'Get a wave, wind and tide forecast for several spots and recommend where (and when) to go. Call this when the user asks about waves, surf, or where to go surfing ("какие волны завтра", "куда ехать на сёрф", "where will it be good"). You pick several popular spots near the region they mean (from your own knowledge) with coordinates of a point in the water, plus the day (today/tomorrow) and the chat timezone. It returns per-spot wave/wind plus the day\'s high/low tide times — match each spot\'s ideal tide to recommend the best spot(s) and time(s).',
       input_schema: surfForecastJsonSchema as unknown as Anthropic.Tool.InputSchema,
+    });
+  }
+
+  if (opts.enableRestaurants) {
+    tools.push({
+      name: RESTAURANT_TOOL,
+      description:
+        'Group restaurant reviews. start opens a shared poll for a restaurant or café visit the sender wants to rate or log («сходили в ресторан, давай его запишем», «давай оценим Маяк»). ranking shows this group’s leaderboard or the scores and comments for one restaurant. The bot renders the interactive UI. Never invent the name. Future plans and map bookmarks go to add_poi, shared bills to record_expense.',
+      input_schema: restaurantJsonSchema as unknown as Anthropic.Tool.InputSchema,
     });
   }
 

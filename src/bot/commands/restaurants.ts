@@ -9,6 +9,7 @@ import {
 import { logger } from '../../logger.js';
 import { formatInTimezone } from '../../util/schedule.js';
 import { splitTelegramMessage } from '../../util/telegramText.js';
+import { traceRestaurantJoin } from '../restaurantTrace.js';
 
 export const NAME_PROMPT = 'Как называется ресторан? Пришли название в ответ на это сообщение.';
 export const BALLOT_PREFIX = '🍽 Анкета · ';
@@ -66,7 +67,8 @@ export async function clearButtons(ctx: Context, messageId: number): Promise<voi
   try {
     await ctx.api.editMessageReplyMarkup(ctx.chat!.id, messageId);
   } catch (err) {
-    logger.debug({ err }, 'could not retire restaurant buttons');
+    if (ctx.callbackQuery?.data === 'rest:join') traceRestaurantJoin(ctx, 'cleanup_failed', err);
+    else logger.debug({ err }, 'could not retire restaurant buttons');
   }
 }
 

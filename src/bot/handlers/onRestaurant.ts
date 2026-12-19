@@ -11,15 +11,18 @@ import {
 import { senderName } from '../flows/assist.js';
 import { isForwarded } from '../forwarded.js';
 import { canManageChat } from '../permissions.js';
+import { traceRestaurantJoin } from '../restaurantTrace.js';
 
 const stale = 'Эта кнопка устарела. Открой актуальный опрос через /restaurants.';
 
 async function answer(ctx: Context, text?: string, alert = false): Promise<void> {
   try {
     await ctx.answerCallbackQuery({ text, show_alert: alert });
+    traceRestaurantJoin(ctx, 'acknowledged');
   } catch (err) {
     // An expired callback must not prevent rendering an already committed answer.
-    logger.debug({ err }, 'could not answer restaurant callback');
+    if (ctx.callbackQuery?.data === 'rest:join') traceRestaurantJoin(ctx, 'ack_failed', err);
+    else logger.debug({ err }, 'could not answer restaurant callback');
   }
 }
 
@@ -28,7 +31,8 @@ async function refreshSurvey(ctx: Context, visit: Visit): Promise<void> {
   try {
     await ctx.api.editMessageText(visit.chat_id, visit.message_id, card.text, card.markup);
   } catch (err) {
-    logger.warn({ err, visitId: visit.id }, 'could not refresh restaurant progress');
+    if (ctx.callbackQuery?.data === 'rest:join') traceRestaurantJoin(ctx, 'refresh_failed', err);
+    else logger.warn({ err, visitId: visit.id }, 'could not refresh restaurant progress');
   }
 }
 
@@ -36,12 +40,15 @@ async function join(ctx: Context, visit: Visit, review?: Review): Promise<void> 
   const userId = ctx.from!.id;
   const person = senderName(ctx).replace(/\s+/gu, ' ').trim();
   const card = reviewCard(visit.name, person, review);
+  traceRestaurantJoin(ctx, review ? 'resending' : 'sending');
   const sent = await ctx.reply(card.text, {
     ...card.markup,
     // A tap on the reply header jumps back to the shared Finish button.
     reply_parameters: { message_id: visit.message_id, allow_sending_without_reply: true },
   });
+  traceRestaurantJoin(ctx, 'sent');
   publishReview(visit, userId, person, sent.message_id);
+  traceRestaurantJoin(ctx, 'saved');
   if (review) await clearButtons(ctx, review.message_id);
   else await refreshSurvey(ctx, visit);
 }
@@ -69,6 +76,7 @@ async function updateReview(ctx: Context, visit: Visit, review: Review, action: 
 async function handleSurveyButton(ctx: Context, visit: Visit, data: string): Promise<void> {
   const userId = ctx.from!.id;
   if (data === 'rest:join') {
+    traceRestaurantJoin(ctx, 'active_survey');
     await answer(ctx);
     return join(ctx, visit, reviewForUser(visit, userId));
   }
@@ -112,16 +120,24 @@ async function handleSurveyButton(ctx: Context, visit: Visit, data: string): Pro
 }
 
 export async function handleRestaurantCallback(ctx: Context): Promise<void> {
+  traceRestaurantJoin(ctx, 'routed');
   const message = ctx.callbackQuery?.message;
   const data = ctx.callbackQuery?.data;
-  if (!message || !ctx.from || !data || !ctx.chat || ctx.chat.type === 'private') return answer(ctx, stale);
+  if (!message || !ctx.from || !data || !ctx.chat || ctx.chat.type === 'private') {
+    traceRestaurantJoin(ctx, 'missing_context');
+    return answer(ctx, stale);
+  }
   // Telegram warns callback data can be forged. Only accept a key on the
   // actual keyboard, then check the persisted binding, owner and current step.
   const buttons = message.reply_markup?.inline_keyboard.flat();
-  if (!buttons?.some(b => 'callback_data' in b && b.callback_data === data)) return answer(ctx, stale);
+  if (!buttons?.some(b => 'callback_data' in b && b.callback_data === data)) {
+    traceRestaurantJoin(ctx, message.date === 0 ? 'inaccessible' : buttons ? 'button_mismatch' : 'missing_keyboard');
+    return answer(ctx, stale);
+  }
   const chatId = ctx.chat.id;
   const visit = visitForMessage(chatId, message.message_id);
   if (visit?.status === 'open') return handleSurveyButton(ctx, visit, data);
+  traceRestaurantJoin(ctx, visit ? 'inactive_survey' : 'missing_survey');
   const review = reviewForMessage(chatId, message.message_id);
   if (!review) return answer(ctx, stale);
   if (review.user_id !== ctx.from.id) return answer(ctx, 'Это чужая анкета. Нажми «Оценить» под общим опросом.');

@@ -7,7 +7,7 @@ jobs:
   logs:
     runs-on: ubuntu-latest
     steps:
-      - name: SSH dump
+      - name: Summarize restaurant errors without exposing raw logs
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -16,39 +16,62 @@ jobs:
           port: ${{ secrets.SSH_PORT || 22 }}
           command_timeout: 4m
           script: |
-            set +e
-            cd ~/secretary || { echo "no ~/secretary"; exit 1; }
-            echo "=== compose ps ==="
-            docker compose ps
-            echo "=== bot logs (tail 200) ==="
-            docker compose logs --no-color --tail=200 bot
-            echo "=== DB state (config / members / memory / recent turns) ==="
-            docker compose exec -T bot node -e "
-              const D=require('better-sqlite3');const db=new D(process.env.DATABASE_PATH||'./data/bot.sqlite',{readonly:true});
-              const q=(s)=>{try{return db.prepare(s).all()}catch(e){return 'ERR '+e.message}};
-              console.log('chat_config:',JSON.stringify(q('select chat_id,provider_name,provider_group_id,default_currency,title from chat_config')));
-              console.log('member_map:',JSON.stringify(q('select chat_id,tg_user_id,provider_member_id,member_name from member_map')));
-              console.log('chat_memory:',JSON.stringify(q('select chat_id,content from chat_memory')));
-              console.log('recent_turns:',JSON.stringify(q('select chat_id,role,content,created_at from conversation_turn order by id desc limit 12')));
-              console.log('recent_audit:',JSON.stringify(q('select chat_id,outcome,error,created_at from audit_log order by id desc limit 5')));
-            " || true
-            echo "=== Anthropic reachability from bot container ==="
-            docker compose exec -T bot node -e "fetch('https://api.anthropic.com/v1/models',{headers:{'x-api-key':process.env.ANTHROPIC_API_KEY||'','anthropic-version':'2023-06-01'}}).then(r=>r.text().then(t=>console.log('anthropic status',r.status,'body:',t.slice(0,300)))).catch(e=>console.log('anthropic ERR',e.name,e.message))" || true
-            echo "=== Telegram reachability from bot container ==="
-            docker compose exec -T bot node -e "fetch('https://api.telegram.org').then(r=>console.log('telegram status',r.status)).catch(e=>console.log('telegram ERR',e.name,e.message))" || true
-            echo "=== Telegram Bot API (getMe / getWebhookInfo) from bot container ==="
-            docker compose exec -T bot node -e "
-              const t=process.env.BOT_TOKEN||'';
-              const base='https://api.telegram.org/bot'+t;
-              const hit=(label,url)=>fetch(url).then(r=>r.text().then(b=>console.log(label,'->',r.status,b.slice(0,400)))).catch(e=>console.log(label,'ERR',e.name,e.message));
-              // Real token across methods, plus a throwaway invalid token: a healthy
-              // Telegram answers the dummy with 401 (path OK → 502 is bot-specific);
-              // a 502 on the dummy too means the host's path to the API is broken.
-              (async()=>{
-                await hit('getMe', base+'/getMe');
-                await hit('getWebhookInfo', base+'/getWebhookInfo');
-                await hit('getMe[dummytoken]', 'https://api.telegram.org/bot123456:AAArandominvalidtokenForProbe/getMe');
-              })();
-            " || true
-            echo "=== egress IP ==="
-            docker compose exec -T bot node -e "fetch('https://api.ipify.org').then(r=>r.text()).then(t=>console.log('egress',t)).catch(e=>console.log('egress ERR',e.message))" || true
+            set -eu
+            cd ~/secretary
+            # Public CI. Classify on the server and emit only predefined buckets.
+            # No message content, Telegram IDs, names, API payloads or stack traces.
+            docker compose logs --no-color --no-log-prefix --since=24h --tail=20000 bot 2>/dev/null |
+              docker compose exec -T bot node -e '
+                const flags = new Set();
+                const events = [
+                  ["join", /at (?:async )?join \(.*onRestaurant\.js/],
+                  ["survey", /at (?:async )?handleSurveyButton/],
+                  ["callback", /handleRestaurantCallback/],
+                  ["publishVisit", /publishVisit/],
+                  ["publishReview", /publishReview/],
+                  ["reviewLookup", /reviewForUser/],
+                  ["senderName", /senderName/],
+                  ["state", /restaurant\.repo\.js/],
+                  ["apiSend", /sendMessage/],
+                  ["apiEdit", /editMessage/],
+                  ["apiAck", /answerCallbackQuery/],
+                  ["apiForbidden", /forbidden|not enough rights/i],
+                  ["apiFlood", /too many requests|retry after/i],
+                  ["apiMissingReply", /reply.*not found|message to be replied|reply_message_id_invalid/i],
+                  ["apiThread", /message thread|thread not found/i],
+                  ["apiButton", /button_data|inline keyboard|reply markup/i],
+                  ["apiMigrated", /migrat/i],
+                  ["apiInaccessible", /chat not found|message_id_invalid|message identifier/i],
+                  ["apiExpired", /query is too old/i],
+                  ["apiBadRequest", /Bad Request/],
+                  ["apiNetwork", /HttpError|timeout|ECONN|fetch failed/i],
+                  ["sqlConstraint", /SQLITE_CONSTRAINT|constraint failed/i],
+                  ["sqlMissing", /no such (?:column|table)/],
+                  ["sqlReadonly", /readonly|SQLITE_READONLY/],
+                  ["sqlOther", /SqliteError|SQLITE_ERROR/],
+                  ["jsType", /TypeError/],
+                  ["jsReference", /ReferenceError/],
+                  ["jsRange", /RangeError/],
+                  ["jsSyntax", /SyntaxError/]
+                ];
+                const lines = require("node:readline").createInterface({input:process.stdin});
+                lines.on("line", line => {
+                  let log;
+                  try { log=JSON.parse(line); } catch { return; }
+                  flags.add("jsonLogs");
+                  if (log.msg==="bot started (concurrent long polling)") flags.add("started");
+                  if (log.msg==="fatal startup error") flags.add("startupFailure");
+                  if (log.msg==="applied migration" && log.version===39) flags.add("migrated");
+                  if (log.msg!=="bot error" && !/restaurant/.test(String(log.msg))) return;
+                  const details=String(log.err?.stack||"")+" "+String(log.err?.message||"");
+                  const restaurant=/[Rr]estaurant/.test(details+" "+log.msg) ||
+                    /rest:(join|score)/.test(JSON.stringify(log.err?.payload?.reply_markup||{}));
+                  if (!restaurant) return;
+                  flags.add("restaurantError");
+                  for(const [label,re] of events) if(re.test(details)) flags.add(label);
+                  for(const match of details.matchAll(/\/(onRestaurant|restaurants|restaurant\.repo)\.js:(\d{1,4}):/g)) {
+                    flags.add(match[1]+"@"+Number(match[2]));
+                  }
+                });
+                lines.on("close",()=>console.log("Restaurant diagnostics",Array.from(flags).sort().join(",")));
+              '

@@ -32,6 +32,10 @@ jobs:
                   ["reviewLookup", /reviewForUser/],
                   ["senderName", /senderName/],
                   ["state", /restaurant\.repo\.js/],
+                  ["auth", /authGate|middleware\/auth\.js/],
+                  ["runner", /getUpdates|long polling|runner\/out/],
+                  ["callbackQuery", /callback_query|^callbackQuery/i],
+                  ["apiConflict", /409:|terminated by other getUpdates|conflict:/i],
                   ["apiSend", /sendMessage/],
                   ["apiEdit", /editMessage/],
                   ["apiAck", /answerCallbackQuery/],
@@ -57,20 +61,35 @@ jobs:
                 const lines = require("node:readline").createInterface({input:process.stdin});
                 lines.on("line", line => {
                   let log;
-                  try { log=JSON.parse(line); } catch { return; }
+                  try { log=JSON.parse(line); } catch {
+                    if (/getUpdates|callback.query|[Rr]estaurant|GrammyError|HttpError|\bError:/.test(line)) {
+                      flags.add("unstructuredError");
+                      for(const [label,re] of events) if(re.test(line)) flags.add("raw-"+label);
+                    }
+                    return;
+                  }
                   flags.add("jsonLogs");
                   if (log.msg==="bot started (concurrent long polling)") flags.add("started");
                   if (log.msg==="fatal startup error") flags.add("startupFailure");
+                  if (log.msg==="shutting down") flags.add("shutdown");
                   if (log.msg==="applied migration" && log.version===39) flags.add("migrated");
-                  if (log.msg!=="bot error" && !/restaurant/.test(String(log.msg))) return;
-                  const details=String(log.err?.stack||"")+" "+String(log.err?.message||"");
-                  const restaurant=/[Rr]estaurant/.test(details+" "+log.msg) ||
+                  if (log.msg==="bot error") flags.add("botError");
+                  if (log.msg==="could not answer restaurant callback") flags.add("ackError");
+                  if (log.msg==="could not refresh restaurant progress") flags.add("progressError");
+                  if (log.msg==="could not edit restaurant ballot, resending") flags.add("editError");
+                  if (log.msg==="could not retire restaurant buttons") flags.add("buttonRemovalError");
+                  if (log.msg==="could not retire restaurant survey") flags.add("surveyRemovalError");
+                  if (log.msg==="could not set command menu") flags.add("menuError");
+                  if (log.level<40 && !log.err) return;
+                  const details=String(log.err?.stack||"")+" "+String(log.err?.message||"")+" "+
+                    String(log.err?.method||"")+" "+String(log.err?.description||"")+" "+String(log.msg||"");
+                  const restaurant=/[Rr]estaurant/.test(details) ||
                     /rest:(join|score)/.test(JSON.stringify(log.err?.payload?.reply_markup||{}));
-                  if (!restaurant) return;
-                  flags.add("restaurantError");
-                  for(const [label,re] of events) if(re.test(details)) flags.add(label);
-                  for(const match of details.matchAll(/\/(onRestaurant|restaurants|restaurant\.repo)\.js:(\d{1,4}):/g)) {
-                    flags.add(match[1]+"@"+Number(match[2]));
+                  const area=restaurant?"restaurant":log.msg==="bot error"?"handler":log.level>=50?"error":"warning";
+                  const kinds=events.filter(([,re])=>re.test(details)).map(([label])=>label);
+                  flags.add(area+"-"+(kinds.join("+")||"other"));
+                  for(const match of details.matchAll(/\/(onRestaurant|restaurants|restaurant\.repo|bot|auth|client|index)\.js:(\d{1,4}):/g)) {
+                    flags.add(area+"-"+match[1]+"@"+Number(match[2]));
                   }
                 });
                 lines.on("close",()=>console.log("Restaurant diagnostics",Array.from(flags).sort().join(",")));

@@ -11,6 +11,7 @@ import {
   openVisit, restaurantRatings, reviewForUser, visitProgress,
 } from '../src/db/repos/restaurant.repo.js';
 import { runAssistant } from '../src/llm/assistant.js';
+import { logger } from '../src/logger.js';
 
 const create = vi.hoisted(() => {
   Object.assign(process.env, {
@@ -85,7 +86,7 @@ function telegram() {
   async function scores(user: number, ballot: number, value: number) {
     for (let i = 0; i < 5; i++) await tap(user, ballot, `rest:score:${i}:${value}`);
   }
-  return { messages, send, tap, join, scores, latest, failEdit: () => { failEdit = true; } };
+  return { bot, messages, send, tap, join, scores, latest, failEdit: () => { failEdit = true; } };
 }
 
 beforeEach(() => {
@@ -94,6 +95,50 @@ beforeEach(() => {
   setChatTrusted(group, true);
 });
 afterEach(closeDb);
+afterEach(() => vi.restoreAllMocks());
+
+describe('restaurant join diagnostics', () => {
+  it('distinguishes a blocked tap, missing keyboard, stale card and successful delivery without identifiers', async () => {
+    const tg = telegram();
+    const survey = await tg.send(1, '/restaurant Test');
+    const info = vi.spyOn(logger, 'info');
+    const stages = () => info.mock.calls.filter(([, msg]) => msg === 'restaurant join').map(([data]) => data);
+    const expected = (...names: string[]) => names.map(stage => ({ stage }));
+    setChatTrusted(group, false);
+    expect(await tg.tap(2, survey, 'rest:join')).toBe('Нет доступа.');
+    expect(stages()).toEqual(expected('received', 'auth_check', 'denied'));
+    setChatTrusted(group, true);
+    info.mockClear();
+    expect(await tg.tap(2, { ...survey, reply_markup: undefined }, 'rest:join')).toContain('устарела');
+    expect(stages()).toEqual(expected('received', 'auth_check', 'routed', 'missing_keyboard', 'acknowledged'));
+    const current = await tg.send(1, '/restaurant Test');
+    info.mockClear();
+    await tg.tap(2, survey, 'rest:join');
+    expect(stages()).toContainEqual({ stage: 'missing_survey' });
+    info.mockClear();
+    const ballot = await tg.join(2, current.message_id);
+    expect(stages()).toEqual(expected('received', 'auth_check', 'routed', 'active_survey',
+      'acknowledged', 'sending', 'sent', 'saved'));
+    info.mockClear();
+    await tg.tap(2, ballot, 'rest:score:0:5');
+    expect(stages()).toEqual([]);
+  });
+
+  it('logs the failure category without the Telegram error description or request payload', async () => {
+    const tg = telegram();
+    const survey = await tg.send(1, '/restaurant Test');
+    const warn = vi.spyOn(logger, 'warn');
+    const error = vi.spyOn(logger, 'error');
+    tg.bot.api.config.use(async (prev, method, payload, signal) =>
+      method === 'sendMessage'
+        ? { ok: false, error_code: 403, description: 'Forbidden: confidential text' }
+        : prev(method, payload, signal));
+    await tg.tap(2, survey, 'rest:join').catch(err => tg.bot.errorHandler(err));
+    expect(warn.mock.calls).toEqual([[{ stage: 'failed', reason: 'forbidden' }, 'restaurant join']]);
+    expect(error).not.toHaveBeenCalled();
+    expect(visitProgress(openVisit(group, 'Test')!).total).toBe(0);
+  });
+});
 
 describe('restaurant surveys in the Telegram group', () => {
   it('lets a solo diner finish manually after one complete form and ranks the visit', async () => {

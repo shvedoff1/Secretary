@@ -2,6 +2,7 @@ import type { Context, NextFunction } from 'grammy';
 import { isApproved } from '../../db/repos/users.repo.js';
 import { getChatConfig } from '../../db/repos/chatConfig.repo.js';
 import { isChatTrusted } from '../../db/repos/chatSettings.repo.js';
+import { traceRestaurantJoin } from '../restaurantTrace.js';
 
 const EXEMPT = /^\/(start|help|request)(@\w+)?\b/;
 
@@ -16,6 +17,7 @@ const EXEMPT = /^\/(start|help|request)(@\w+)?\b/;
  * ever set up — a randomly-joined chat stays silent.
  */
 export async function authGate(ctx: Context, next: NextFunction): Promise<void> {
+  traceRestaurantJoin(ctx, 'auth_check');
   const uid = ctx.from?.id;
   if (!uid) return; // channel posts, etc.
 
@@ -41,6 +43,7 @@ export async function authGate(ctx: Context, next: NextFunction): Promise<void> 
   }
 
   // Block silently in groups; nudge in private chats.
+  traceRestaurantJoin(ctx, 'denied');
   if (ctx.chat?.type === 'private') {
     await ctx.reply(
       'Доступ закрыт. Отправьте /request, чтобы запросить доступ у администратора.',

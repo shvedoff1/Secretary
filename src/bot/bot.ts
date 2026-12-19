@@ -23,6 +23,7 @@ import { cmdFlight } from './commands/flight.js';
 import { cmdPoi, cmdDelPoi } from './commands/poi.js';
 import { cmdRestaurant, cmdRestaurants } from './commands/restaurants.js';
 import { handleRestaurantCallback, onRestaurantReply } from './handlers/onRestaurant.js';
+import { traceRestaurantJoin } from './restaurantTrace.js';
 import { cmdSlang } from './commands/lexicon.js';
 import { cmdRules } from './commands/rules.js';
 import { cmdFood } from './commands/food.js';
@@ -80,7 +81,11 @@ export function buildBot(token: string): Bot {
   // state, and a correction must not overtake the message it corrects. sequentialize
   // keyed by chat id keeps each chat strictly in order while letting different chats
   // run in parallel. Must be the FIRST middleware so the whole chain is ordered.
-  bot.use(sequentialize((ctx) => ctx.chat?.id.toString()));
+  bot.use(sequentialize((ctx) => {
+    // Log arrival before any slow turn in the same chat can delay this tap.
+    traceRestaurantJoin(ctx, 'received');
+    return ctx.chat?.id.toString();
+  }));
 
   // "Bot was added/removed" onboarding runs BEFORE the auth gate: the person
   // adding the bot to a chat is usually not whitelisted, but the admin must
@@ -206,6 +211,10 @@ export function buildBot(token: string): Bot {
   registerExpiryApi(bot.api);
 
   bot.catch(async (err) => {
+    if (err.ctx.callbackQuery?.data === 'rest:join') {
+      traceRestaurantJoin(err.ctx, 'failed', err.error);
+      return;
+    }
     logger.error({ err: err.error, update: err.ctx.update.update_id }, 'bot error');
     // A handler that throws mid-way (e.g. a reply Telegram rejects) would
     // otherwise leave the user staring at silence. For an explicit command,

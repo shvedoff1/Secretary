@@ -23,6 +23,16 @@ jobs:
             docker compose logs --no-color --no-log-prefix --since=24h --tail=20000 bot 2>/dev/null |
               docker compose exec -T bot node -e '
                 const flags = new Set();
+                // Accept only literal diagnostic labels. Keep the latest steps in order.
+                const stages = new Set([
+                  "received","auth_check","denied","routed","missing_context","inaccessible",
+                  "missing_keyboard","button_mismatch","missing_survey","inactive_survey",
+                  "active_survey","acknowledged","ack_failed","sending","resending",
+                  "sent","saved","refresh_failed","cleanup_failed","failed"
+                ]);
+                const failures = new Set(["expired","missing_reply","thread","forbidden","rate_limit",
+                  "bad_request","telegram","network","sqlite","other"]);
+                const recent = [];
                 const events = [
                   ["join", /at (?:async )?join \(.*onRestaurant\.js/],
                   ["survey", /at (?:async )?handleSurveyButton/],
@@ -69,6 +79,13 @@ jobs:
                     return;
                   }
                   flags.add("jsonLogs");
+                  if (log.msg==="restaurant join") {
+                    if (stages.has(log.stage)) {
+                      recent.push(log.stage+(failures.has(log.reason)?":"+log.reason:""));
+                      if (recent.length>32) recent.shift();
+                    }
+                    return;
+                  }
                   if (log.msg==="bot started (concurrent long polling)") flags.add("started");
                   if (log.msg==="fatal startup error") flags.add("startupFailure");
                   if (log.msg==="shutting down") flags.add("shutdown");
@@ -92,5 +109,8 @@ jobs:
                     flags.add(area+"-"+match[1]+"@"+Number(match[2]));
                   }
                 });
-                lines.on("close",()=>console.log("Restaurant diagnostics",Array.from(flags).sort().join(",")));
+                lines.on("close",()=>{
+                  console.log("Restaurant diagnostics",Array.from(flags).sort().join(","));
+                  console.log("Restaurant join stages",recent.join(" > ")||"no events");
+                });
               '

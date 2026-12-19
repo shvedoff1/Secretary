@@ -154,6 +154,7 @@ import { expenseScanAllowed } from '../expenseScan.js';
 import { looksLikeExpense } from '../../util/money.js';
 import { FORWARDED_MESSAGE_MARKER, VOICE_TRANSCRIPT_MARKER } from '../../llm/prompts.js';
 import { forwardOrigin } from '../forwarded.js';
+import { restaurantRequest } from '../commands/restaurants.js';
 import {
   takeForwards,
   renderForwardBatch,
@@ -859,6 +860,8 @@ interface RunArgs {
    * asked yet.
    */
   includeForwardBatch?: boolean;
+  /** Direct group requests only. Synthetic turns (chimes, forwarding) cannot create polls. */
+  allowRestaurants?: boolean;
   /**
    * Run the expense gate (regex + classifier → `memoryFree`) on this turn.
    * Defaults to true; the chime passes false — its synthetic «continue the
@@ -1168,6 +1171,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
         timezone: getTimezone(chatId),
         splidConnected,
         privateChat: isPrivateChat(chatId),
+        allowRestaurants: args.allowRestaurants && args.addressed && !origin,
         foodAvailable: foodAllowedIn(chatId),
         activeReminders: listTasks(chatId).map((t) => ({
           id: t.id,
@@ -1256,6 +1260,11 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
       );
     }
     return 'error';
+  }
+
+  if (result.kind === 'restaurant') {
+    await restaurantRequest(ctx, result.request.action, result.request.name);
+    return 'replied';
   }
 
   if (result.kind === 'expense') {
@@ -1502,7 +1511,8 @@ async function rewordPendingInner(
   // If the model answered instead of returning an expense, deliver that answer rather
   // than dead-ending with "Не понял правку" — the reword flow is a graceful superset,
   // not an expense-only trap.
-  if (result.kind !== 'expense') {
+  if (result.kind === 'restaurant') return restaurantRequest(ctx, result.request.action, result.request.name);
+  if (result.kind === 'text') {
     await replyMarkdown(ctx, withFoodCard(result.text, result.card), {
       reply_to_message_id: ctx.message?.message_id,
     });

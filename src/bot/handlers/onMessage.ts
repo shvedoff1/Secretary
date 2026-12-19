@@ -209,6 +209,7 @@ export async function onMessage(ctx: Context): Promise<void> {
   await runAndRespond(ctx, {
     userContent,
     addressed: decision === 'process',
+    allowRestaurants: true,
     source: 'text',
     historyText: text,
     // An addressed message right after a forwarded pack is the ask the pack was

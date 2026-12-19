@@ -115,6 +115,12 @@ export const AddPoiZ = z.object({
 });
 export type AddPoiInput = z.infer<typeof AddPoiZ>;
 
+export const RestaurantZ = z.object({
+  action: z.enum(['start', 'ranking']),
+  name: z.string().trim().max(100).nullable(),
+});
+export type RestaurantInput = z.infer<typeof RestaurantZ>;
+
 export const ScheduleTaskZ = z.object({
   title: z.string().min(1),
   prompt: z.string().min(1),
@@ -526,6 +532,19 @@ export const editPingListJsonSchema = {
     },
   },
   required: ['action', 'list', 'members', 'mute', 'timezone', 'replace', 'renameTo'],
+} as const;
+
+export const restaurantJsonSchema = {
+  type: 'object',
+  properties: {
+    action: { type: 'string', enum: ['start', 'ranking'] },
+    name: {
+      type: ['string', 'null'],
+      description: 'Exact restaurant name, or null to ask for a missing name / show the whole ranking.',
+    },
+  },
+  required: ['action', 'name'],
+  additionalProperties: false,
 } as const;
 
 export const addPoiJsonSchema = {

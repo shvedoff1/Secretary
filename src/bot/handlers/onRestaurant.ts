@@ -1,0 +1,178 @@
+import { InlineKeyboard, type Context, type NextFunction } from 'grammy';
+import {
+  COMMENT_STEP, MIN_REVIEWS, SUBMITTED, advanceReview, criteria, endVisit, publishReview,
+  reviewForMessage, reviewForUser, visitForMessage, visitForReview, visitProgress,
+  type Review, type ReviewAction, type Visit,
+} from '../../db/repos/restaurant.repo.js';
+import { logger } from '../../logger.js';
+import {
+  BALLOT_PREFIX, NAME_PROMPT, clearButtons, restaurantRequest, reviewCard, showRestaurant, surveyCard,
+} from '../commands/restaurants.js';
+import { senderName } from '../flows/assist.js';
+import { isForwarded } from '../forwarded.js';
+import { canManageChat } from '../permissions.js';
+
+const stale = 'Эта кнопка устарела. Открой актуальный опрос через /restaurants.';
+
+async function answer(ctx: Context, text?: string, alert = false): Promise<void> {
+  try {
+    await ctx.answerCallbackQuery({ text, show_alert: alert });
+  } catch (err) {
+    // An expired callback must not prevent rendering an already committed answer.
+    logger.debug({ err }, 'could not answer restaurant callback');
+  }
+}
+
+async function refreshSurvey(ctx: Context, visit: Visit): Promise<void> {
+  const card = surveyCard(visit.name, visit);
+  try {
+    await ctx.api.editMessageText(visit.chat_id, visit.message_id, card.text, card.markup);
+  } catch (err) {
+    logger.warn({ err, visitId: visit.id }, 'could not refresh restaurant progress');
+  }
+}
+
+async function join(ctx: Context, visit: Visit, review?: Review): Promise<void> {
+  const userId = ctx.from!.id;
+  const person = senderName(ctx).replace(/\s+/gu, ' ').trim();
+  const card = reviewCard(visit.name, person, review);
+  const sent = await ctx.reply(card.text, {
+    ...card.markup,
+    // A tap on the reply header jumps back to the shared Finish button.
+    reply_parameters: { message_id: visit.message_id, allow_sending_without_reply: true },
+  });
+  publishReview(visit, userId, person, sent.message_id);
+  if (review) await clearButtons(ctx, review.message_id);
+  else await refreshSurvey(ctx, visit);
+}
+
+async function updateReview(ctx: Context, visit: Visit, review: Review, action: ReviewAction) {
+  const next = advanceReview(review, action);
+  if (!next) {
+    if (ctx.callbackQuery) await answer(ctx, stale);
+    else await ctx.reply('Анкета уже изменилась. Проверь актуальный вопрос.');
+    return;
+  }
+  if (ctx.callbackQuery) {
+    await answer(ctx, action.kind === 'score' ? `Оценка — ${action.score} из 5` : undefined);
+  }
+  const card = reviewCard(visit.name, next.display_name, next);
+  try {
+    await ctx.api.editMessageText(visit.chat_id, next.message_id, card.text, card.markup);
+  } catch (err) {
+    logger.warn({ err, visitId: visit.id }, 'could not edit restaurant ballot, resending');
+    await join(ctx, visit, next);
+  }
+  if (next.step === SUBMITTED || review.step === SUBMITTED) await refreshSurvey(ctx, visit);
+}
+
+async function handleSurveyButton(ctx: Context, visit: Visit, data: string): Promise<void> {
+  const userId = ctx.from!.id;
+  if (data === 'rest:join') {
+    await answer(ctx);
+    return join(ctx, visit, reviewForUser(visit, userId));
+  }
+  if (visit.author_id !== userId && !canManageChat(userId, visit.chat_id)) {
+    return answer(ctx, 'Завершить или отменить опрос может его автор или администратор бота.');
+  }
+  if (data === 'rest:resume') {
+    await answer(ctx);
+    return refreshSurvey(ctx, visit);
+  }
+  const { ready, total } = visitProgress(visit);
+  const cancel = data === 'rest:cancel' || data === 'rest:confirm-cancel';
+  if (!cancel && ready < MIN_REVIEWS) {
+    return answer(ctx, 'Нужна хотя бы одна готовая анкета. После пяти оценок оставь комментарий или нажми «Без комментария».', true);
+  }
+  if (data === 'rest:cancel' || (data === 'rest:finish' && total > ready)) {
+    await answer(ctx);
+    const warning = cancel
+      ? 'Отменить опрос? Ответы не попадут в рейтинг.'
+      : `Ещё заполняют анкету — ${total - ready}. Учесть только готовые (${ready})?`;
+    await ctx.editMessageText(`🍽 «${visit.name}»\n${warning}`, {
+      reply_markup: new InlineKeyboard()
+        .text(cancel ? 'Да, отменить' : 'Да, завершить', cancel ? 'rest:confirm-cancel' : 'rest:confirm-finish')
+        .text('Вернуться', 'rest:resume'),
+      link_preview_options: { is_disabled: true },
+    });
+    return;
+  }
+  if (!['rest:finish', 'rest:confirm-finish', 'rest:confirm-cancel'].includes(data)) {
+    return answer(ctx, stale);
+  }
+  if (!endVisit(visit, cancel ? 'cancelled' : 'closed')) return answer(ctx, stale);
+  await answer(ctx, cancel ? 'Опрос отменён' : 'Оценки сохранены');
+  const label = cancel ? 'Опрос отменён' : 'Опрос завершён · /restaurants';
+  try {
+    await ctx.editMessageText(`🍽 «${visit.name}»\n${label}`, { link_preview_options: { is_disabled: true } });
+  } catch (err) {
+    logger.warn({ err, visitId: visit.id }, 'could not retire restaurant survey');
+  }
+  if (!cancel) await showRestaurant(ctx, { visitId: visit.id });
+}
+
+export async function handleRestaurantCallback(ctx: Context): Promise<void> {
+  const message = ctx.callbackQuery?.message;
+  const data = ctx.callbackQuery?.data;
+  if (!message || !ctx.from || !data || !ctx.chat || ctx.chat.type === 'private') return answer(ctx, stale);
+  // Telegram warns callback data can be forged. Only accept a key on the
+  // actual keyboard, then check the persisted binding, owner and current step.
+  const buttons = message.reply_markup?.inline_keyboard.flat();
+  if (!buttons?.some(b => 'callback_data' in b && b.callback_data === data)) return answer(ctx, stale);
+  const chatId = ctx.chat.id;
+  const visit = visitForMessage(chatId, message.message_id);
+  if (visit?.status === 'open') return handleSurveyButton(ctx, visit, data);
+  const review = reviewForMessage(chatId, message.message_id);
+  if (!review) return answer(ctx, stale);
+  if (review.user_id !== ctx.from.id) return answer(ctx, 'Это чужая анкета. Нажми «Оценить» под общим опросом.');
+  const parent = visitForReview(review);
+  if (data === 'rest:mine' && review.step >= COMMENT_STEP) {
+    return answer(ctx, criteria.map(([column, label]) => `${label} — ${review[column]}`).join('\n'), true);
+  }
+  if (parent.status !== 'open') return answer(ctx, 'Опрос уже закрыт.');
+  const score = /^rest:score:([0-4]):([1-5])$/.exec(data);
+  if (score && Number(score[1]) === review.step) {
+    return updateReview(ctx, parent, review, { kind: 'score', score: Number(score[2]) });
+  }
+  if (data === `rest:back:${review.step}`) {
+    return updateReview(ctx, parent, review, { kind: 'back' });
+  }
+  if (review.step === COMMENT_STEP && (data === 'rest:skip' || data === 'rest:keep')) {
+    return updateReview(ctx, parent, review, {
+      kind: 'submit', comment: data === 'rest:keep' ? review.comment : null,
+    });
+  }
+  return answer(ctx, stale);
+}
+
+/** Only direct replies to the bot's question belong here. Never use a chat-wide
+ * "next message" slot, or pass a review through the expense / assistant flow. */
+export async function onRestaurantReply(ctx: Context, next: NextFunction): Promise<void> {
+  const target = ctx.message?.reply_to_message;
+  const text = ctx.message?.text;
+  if (!ctx.chat || !ctx.from || !target || target.from?.id !== ctx.me.id || !text ||
+      text.startsWith('/') || ctx.chat.type === 'private' || isForwarded(ctx.message)) return next();
+  if (target.text === NAME_PROMPT) return restaurantRequest(ctx, 'start', text);
+  const review = reviewForMessage(ctx.chat.id, target.message_id);
+  if (!review) {
+    if (!target.text?.startsWith(BALLOT_PREFIX)) return next();
+    await ctx.reply('Эта анкета устарела. Нажми «Оценить» в текущем опросе.');
+    return;
+  }
+  if (review.user_id !== ctx.from.id || ctx.message?.sender_chat) {
+    await ctx.reply('Оставь комментарий в своей анкете. Её можно открыть кнопкой «Оценить».');
+    return;
+  }
+  const visit = visitForReview(review);
+  if (visit.status !== 'open') {
+    await ctx.reply('Этот опрос уже закрыт. Итоги — /restaurants.');
+  } else if (review.step !== COMMENT_STEP) {
+    await ctx.reply(review.step === SUBMITTED
+      ? 'Анкета уже принята. Для правки нажми «Изменить ответы».'
+      : 'Сначала поставь все пять оценок кнопками под анкетой.');
+  } else if (!text.trim() || text.trim().length > 1000) {
+    await ctx.reply('Пришли от 1 до 1000 символов в ответ на анкету.');
+  } else {
+    await updateReview(ctx, visit, review, { kind: 'submit', comment: text });
+  }
+}

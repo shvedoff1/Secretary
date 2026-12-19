@@ -21,6 +21,8 @@ import { cmdWatch } from './commands/watch.js';
 import { cmdCalendar } from './commands/calendar.js';
 import { cmdFlight } from './commands/flight.js';
 import { cmdPoi, cmdDelPoi } from './commands/poi.js';
+import { cmdRestaurant, cmdRestaurants } from './commands/restaurants.js';
+import { handleRestaurantCallback, onRestaurantReply } from './handlers/onRestaurant.js';
 import { cmdSlang } from './commands/lexicon.js';
 import { cmdRules } from './commands/rules.js';
 import { cmdFood } from './commands/food.js';
@@ -144,6 +146,8 @@ export function buildBot(token: string): Bot {
   bot.command('flight', cmdFlight);
   bot.command('poi', cmdPoi);
   bot.command('delpoi', cmdDelPoi);
+  bot.command('restaurant', cmdRestaurant);
+  bot.command('restaurants', cmdRestaurants);
   bot.command('slang', cmdSlang);
   bot.command('rules', cmdRules);
   bot.command('food', cmdFood);
@@ -185,6 +189,7 @@ export function buildBot(token: string): Bot {
   bot.callbackQuery(/^e:/, handleExpenseCallback);
   bot.callbackQuery(/^m:/, handleModeCallback);
   bot.callbackQuery(/^fdt:/, handleDayTypeCallback);
+  bot.callbackQuery(/^rest:/, handleRestaurantCallback);
 
   // Reaction taps: the forward batch's "process now" button. Delivered only
   // because index.ts requests message_reaction in allowed_updates; runs behind
@@ -195,7 +200,7 @@ export function buildBot(token: string): Bot {
   bot.on('message:document', onDocument);
   bot.on('message:voice', onVoice);
   bot.on(['message:video', 'message:video_note'], onVideo);
-  bot.on('message:text', onMessage);
+  bot.on('message:text', onRestaurantReply, onMessage);
 
   // Let the batch-expiry timer clear its reaction marks (it has no ctx of its own).
   registerExpiryApi(bot.api);
@@ -235,6 +240,8 @@ export const BOT_COMMANDS = [
   { command: 'flight', description: 'Слежки за рейсами (/flight del <id> — снять)' },
   { command: 'poi', description: 'Список мест (кафе, достопримечательности, планы)' },
   { command: 'delpoi', description: 'Удалить место по id' },
+  { command: 'restaurant', description: 'Оценить ресторан вместе — /restaurant Название' },
+  { command: 'restaurants', description: 'Рейтинг ресторанов и отзывы этого чата' },
   { command: 'slang', description: 'Словечки, которые я подхватил из чата' },
   { command: 'rules', description: 'Правила поведения в этом чате (/rules add <текст>)' },
   { command: 'food', description: 'Дневник еды: калории за день/неделю, цель' },

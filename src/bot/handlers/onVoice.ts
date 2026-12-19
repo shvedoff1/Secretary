@@ -219,6 +219,7 @@ export async function onVoice(ctx: Context): Promise<void> {
     userContent: transcript,
     addressed: true,
     source: 'voice',
+    allowRestaurants: true,
     historyText: `[голос] ${transcript}`,
     manageReaction: false,
     // A spoken ask consumes a pending forwarded pack exactly like a typed one.

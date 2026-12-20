@@ -25,3 +25,14 @@ export function setAlias(
     )
     .run(chatId, normalizeName(alias), memberId, memberName);
 }
+
+export function listAliases(chatId: number) {
+  return getDb()
+    .prepare('SELECT alias, member_name FROM name_alias WHERE chat_id = ? ORDER BY alias')
+    .all(chatId) as { alias: string; member_name: string }[];
+}
+
+export function deleteAlias(chatId: number, alias: string): boolean {
+  return getDb().prepare('DELETE FROM name_alias WHERE chat_id = ? AND alias = ?')
+    .run(chatId, normalizeName(alias)).changes > 0;
+}

@@ -12,7 +12,12 @@ const ALL_HINTS = new Set([
   'everybody',
 ]);
 
-function resolveHint(
+export function isReservedHint(name: string): boolean {
+  const n = normalizeName(name);
+  return ME_HINTS.has(n) || ALL_HINTS.has(n);
+}
+
+export function resolveHint(
   hint: string,
   members: Member[],
   senderMemberId: string | null,
@@ -85,6 +90,8 @@ export function buildDraft(args: {
     }
   }
 
+  const missingPayer = unresolved.length > 0;
+
   // --- Profiteers ---
   const everyone = (): Split[] => members.map((m) => ({ memberId: m.id }));
   let profiteers: Split[];
@@ -131,6 +138,7 @@ export function buildDraft(args: {
     payers,
     profiteers,
     unresolved,
+    unresolvedRole: unresolved.length === 1 ? (missingPayer ? 'payers' : 'profiteers') : undefined,
     confidence: parsed.confidence,
     notes: parsed.notes ?? null,
   };

@@ -134,7 +134,9 @@ import {
   renamePingMember,
 } from '../../db/repos/pingList.repo.js';
 import { parseHHMM, describeWindows, type MuteWindow } from '../../util/pingMute.js';
-import { getAliasMap, setAlias } from '../../db/repos/nameAlias.repo.js';
+import { normalizeName } from '../../util/ids.js';
+import { correctedAlias, saveNickname } from './nicknames.js';
+import { getAliasMap } from '../../db/repos/nameAlias.repo.js';
 import {
   addTurn,
   recentTurns,
@@ -369,23 +371,12 @@ function learnAliasFromCorrection(
   newDraft: ExpenseDraft,
   members: Member[],
 ): void {
-  // Real unresolved names only (skip synthetic placeholders like "(плательщик…)").
-  const oldNames = oldDraft.unresolved.filter((u) => !u.startsWith('('));
-  if (oldNames.length !== 1) return;
-
-  const idsOf = (d: ExpenseDraft): Set<string> =>
-    new Set([...d.payers, ...d.profiteers].map((s) => s.memberId));
-  const before = idsOf(oldDraft);
-  const added = [...idsOf(newDraft)].filter((id) => !before.has(id));
-  if (added.length !== 1) return;
-
-  const member = members.find((m) => m.id === added[0]);
-  if (!member) return;
-
-  const alias = oldNames[0]!;
+  const match = correctedAlias(oldDraft, newDraft, members);
+  if (!match) return;
+  const { alias, member } = match;
   try {
-    setAlias(chatId, alias, member.id, member.name);
-    insertPinned(chatId, `«${alias}» — это ${member.name}`);
+    if (getAliasMap(chatId).has(normalizeName(alias))) return;
+    saveNickname(chatId, alias, member);
     logger.info({ chatId, alias, member: member.name }, 'learned name alias');
   } catch (err) {
     logger.warn({ err }, 'failed to learn name alias');

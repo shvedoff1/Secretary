@@ -105,6 +105,26 @@ export function getLexicon(chatId: number, limit?: number): LexiconEntry[] {
   return rows.map((r) => ({ term: r.term, gloss: r.gloss, frequency: r.frequency }));
 }
 
+/** Snapshot the source's native top N. A duplicate consumes its rank but
+ * never changes the destination's gloss, frequency or last_seen. */
+export function copyTopSlang(sourceId: number, targetId: number, topN: number) {
+  if (sourceId === targetId || !Number.isSafeInteger(topN) || topN < 1) {
+    throw new RangeError('Invalid slang import');
+  }
+  const db = getDb();
+  return db.transaction(() => {
+    const top = getLexicon(sourceId, topN);
+    const insert = db.prepare(
+      `INSERT INTO chat_lexicon (chat_id, term, gloss, frequency, first_seen, last_seen)
+       VALUES (?, ?, ?, 1, unixepoch() * 1000, unixepoch() * 1000)
+       ON CONFLICT(chat_id, term) DO NOTHING`,
+    );
+    let added = 0;
+    for (const { term, gloss } of top) added += insert.run(targetId, term, gloss).changes;
+    return { selected: top.length, added };
+  })();
+}
+
 /**
  * The chat's lexicon as the tone passes want it ({term, gloss} pairs), with the
  * per-chat slang switch applied: a chat with `/slang off` yields an EMPTY list,

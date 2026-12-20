@@ -25,6 +25,7 @@ export async function cmdHelp(ctx: Context): Promise<void> {
         '/chime <chatId> on|off — рандомные вбросы бота в тишину',
         '/listen <chatId> on|off — тихий режим: всё в лог, отвечать только на @упоминание или ответ',
         '/humor <chatId> on|off — юморайзер (OpenAI-переписывание ответов)',
+        '/slang <куда> copy <откуда> <N> — разово добавить топ N слов без дублей (админ обоих чатов)',
         '/slang <chatId> on|off — говорить словечками чата (факты не меняются)',
         '/react <chatId> on|off — рандомные реакции-эмодзи',
         '/chatlog <chatId> — лог сообщений чата; /chatlog <chatId> clear — очистить',

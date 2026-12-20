@@ -56,6 +56,12 @@ added without touching the core.
   rest, swapping words while every number, link and @username is checked to have survived
   unchanged. View/reset per chat with `/slang` (`/slang clear`); switch the voice on or
   off with `/slang on|off` (admin), independently of `/humor`.
+  In a DM, an admin of both chats can seed a new chat with
+  `/slang <destinationId> copy <sourceId> <N>`. For example, `/slang -222 copy -111 10`
+  copies the ten highest-ranked terms and meanings from -111 into -222 once.
+  Find IDs with `/chats` and preview the ranking with `/slang -111`. Existing terms
+  count toward N and stay unchanged. New words start at frequency 1. Messages,
+  settings and counts stay local. The two dictionaries evolve independently.
 - **Inline mode**: type `@бот вопрос` in **any** chat (even one the bot isn't in), pick
   the «Спросить секретаря» card, and the bot answers right there — the same way it would
   answer you in your DM (your memory, mode, rules; read-only, so an inline ask can't

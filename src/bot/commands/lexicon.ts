@@ -1,5 +1,5 @@
 import type { Context } from 'grammy';
-import { getLexicon, clearLexicon } from '../../db/repos/lexicon.repo.js';
+import { getLexicon, clearLexicon, copyTopSlang } from '../../db/repos/lexicon.repo.js';
 import {
   isChatSlangEnabled,
   setChatSlangEnabled,
@@ -18,11 +18,11 @@ const OFF_ARGS = new Set(['off', 'выкл', 'выключи', 'выключит
  */
 function parseSlangArgs(raw: string): { chatId: number | null; rest: string } {
   const trimmed = raw.trim();
-  const m = /^(-?\d+)\b\s*([\s\S]*)$/.exec(trimmed);
+  const m = /^(-?\d+)(?:\s+([\s\S]*))?$/.exec(trimmed);
   if (m) {
     const id = Number(m[1]);
-    if (Number.isInteger(id) && id !== 0) {
-      return { chatId: id, rest: m[2]!.trim() };
+    if (Number.isSafeInteger(id) && id !== 0) {
+      return { chatId: id, rest: (m[2] ?? '').trim() };
     }
   }
   return { chatId: null, rest: trimmed };
@@ -36,6 +36,7 @@ function parseSlangArgs(raw: string): { chatId: number | null; rest: string } {
  * neither the humorizer nor the standalone slang pass speaks the chat's lingo
  * (learning keeps running, so turning it back on picks up where it left off).
  *
+ * `/slang <targetId> copy <sourceId> <N>` — one-time copy in a manager DM.
  * Admins can also target another chat from a private chat with the bot:
  * `/slang <chatId>` shows that chat's slang, `/slang <chatId> clear` wipes it,
  * `/slang <chatId> on|off` toggles it — so the group's learned lingo can be
@@ -46,16 +47,56 @@ export async function cmdSlang(ctx: Context): Promise<void> {
   if (!ctx.chat) return;
   const { chatId, rest } = parseSlangArgs((ctx.match as string | undefined) ?? '');
 
+  const targetId = chatId ?? ctx.chat.id;
+  const arg = rest.toLowerCase();
+  const forOther = targetId !== ctx.chat.id;
+
+  // Only an explicit destination in a DM can receive a snapshot. Check both
+  // grants before reading the source, including its size.
+  if (/^(?:\S+\s+)?copy(?:\s|$)/.test(arg)) {
+    if (ctx.chat.type !== 'private') {
+      await ctx.reply('Копировать сленг можно только в личке с ботом.');
+      return;
+    }
+    const match = /^copy\s+(-?\d+)\s+(\d+)$/.exec(arg);
+    const sourceId = Number(match?.[1]);
+    const topN = Number(match?.[2]);
+    if (
+      chatId === null || !Number.isSafeInteger(sourceId) || sourceId === 0 ||
+      !Number.isSafeInteger(topN) || topN < 1
+    ) {
+      await ctx.reply('В личке: /slang <куда> copy <откуда> <сколько>. Например, /slang -222 copy -111 10. ID чатов — /chats.');
+      return;
+    }
+    if (targetId === sourceId) {
+      await ctx.reply('Укажи два разных чата.');
+      return;
+    }
+    const uid = ctx.from?.id ?? 0;
+    if (!canManageChat(uid, targetId) || !canManageChat(uid, sourceId)) {
+      await ctx.reply('Копировать сленг может только админ обоих чатов.');
+      return;
+    }
+    const { selected, added } = copyTopSlang(sourceId, targetId, topN);
+    if (!selected) {
+      await ctx.reply('В чате-источнике пока нет словечек.');
+      return;
+    }
+    const muted = isChatSlangEnabled(targetId) ? '' : `\nСленг выключен. Включить: /slang ${targetId} on`;
+    await ctx.reply(
+      `Из ${sourceId} в ${targetId} · топ ${topN}\n` +
+      `В топе: ${selected}. Добавлено: ${added}. Уже было: ${selected - added}.\n` +
+      `Разовая копия без синхронизации. Посмотреть: /slang ${targetId}${muted}`,
+    );
+    return;
+  }
+
   // Targeting another chat by id is an admin-only inspection from the DM. Reading
   // one chat's slang while sitting in another would leak between chats, so gate it.
-  const targetId = chatId ?? ctx.chat.id;
   if (chatId !== null && chatId !== ctx.chat.id && !canManageChat(ctx.from?.id ?? 0, chatId)) {
     await ctx.reply('Чужой чат по id смотрит только его админ.');
     return;
   }
-
-  const arg = rest.toLowerCase();
-  const forOther = targetId !== ctx.chat.id;
 
   // The on/off switch changes how the bot TALKS to everyone in the chat, so it's
   // admin-only (reading and clearing your own chat's words stays open).

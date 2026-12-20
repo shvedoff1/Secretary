@@ -171,3 +171,73 @@ describe('/slang on|off', () => {
     expect(lex.getLexicon(1)).toHaveLength(0);
   });
 });
+
+describe('/slang <destination> copy <source> <N>', () => {
+  async function setup() {
+    await freshDb();
+    const lex = await import('../src/db/repos/lexicon.repo.js');
+    const { addChatAdmin } = await import('../src/db/repos/chatAdmin.repo.js');
+    const { cmdSlang } = await import('../src/bot/commands/lexicon.js');
+    const { setChatSlangEnabled } = await import('../src/db/repos/chatSettings.repo.js');
+    const run = async (args: string, group = false) => {
+      const { ctx, replies } = ctxFor(args, { fromId: 7 });
+      if (group) Object.assign(ctx.chat!, { type: 'supergroup', id: -222 });
+      await cmdSlang(ctx);
+      return replies.join('\n');
+    };
+    const grant = (chat: number) => addChatAdmin(chat, 7, null);
+    const top = { term: 'Чилл', gloss: 'отдых' };
+    const second = { term: 'изи', gloss: 'легко' };
+    lex.recordTerms(-111, [top, second, { term: 'абв', gloss: 'лишнее' }]);
+    lex.recordTerms(-111, [top, second]);
+    lex.recordTerms(-111, [top]);
+    lex.recordSample(-111, 'private');
+    return { lex, run, grant, setChatSlangEnabled };
+  }
+
+  it('takes a one-off top N, preserving local entries and skipping duplicates within N', async () => {
+    const { lex, run, grant } = await setup();
+    grant(-111);
+    grant(-222);
+    lex.recordTerms(-222, [{ term: ' Чилл ', gloss: 'своё' }]);
+    const before = lex.getLexicon(-111);
+    expect(await run('-222 copy -111 2')).toContain('Добавлено: 1. Уже было: 1');
+    expect(await run('-222 copy -111 2')).toContain('Добавлено: 0');
+    expect(lex.getLexicon(-111)).toEqual(before);
+    expect(lex.sampleStats(-222).count).toBe(0);
+    expect(lex.sampleStats(-111).count).toBe(1);
+    lex.clearLexicon(-111);
+    expect(lex.getLexicon(-222)).toEqual([
+      { term: 'изи', gloss: 'легко', frequency: 1 },
+      { term: 'чилл', gloss: 'своё', frequency: 1 },
+    ]);
+    expect(lex.getVoiceLexicon(-222)).toContainEqual({ term: 'изи', gloss: 'легко' });
+  });
+
+  it('allows fewer than N words, keeps slang off and reports empty sources', async () => {
+    const { lex, run, setChatSlangEnabled } = await setup();
+    (await import('../src/db/repos/users.repo.js')).ensureAdmin(7);
+    setChatSlangEnabled(-222, false);
+    expect(await run('-222 copy -111 10')).toContain('/slang -222 on');
+    expect(lex.getLexicon(-222)).toHaveLength(3);
+    expect(lex.getVoiceLexicon(-222)).toEqual([]);
+    expect(await run('-222 copy -333 4')).toContain('пока нет');
+  });
+
+  it('requires both grants, a private chat, distinct safe IDs and a positive integer N', async () => {
+    const { lex, run, grant } = await setup();
+    grant(-222);
+    expect(await run('-222 copy -111 2')).toContain('админ');
+    grant(-111);
+    expect(await run('-333 copy -111 2')).toContain('админ');
+    expect(await run('-222 copy -111 2', true)).toContain('личке');
+    expect(await run('0 copy -111 1')).toContain('Например');
+    expect(await run('copy -111 1')).toContain('Например');
+    expect(await run('-222 copy -222 1')).toContain('разных');
+    for (const arg of ['-111', '-111 0', '-111 -1', '-111 1.5', '-111 2 extra', '0 1', '99999999999999999 1']) {
+      expect(await run('-222 copy ' + arg)).toContain('Например');
+    }
+    expect(lex.getLexicon(-222)).toEqual([]);
+    expect(lex.getLexicon(-333)).toEqual([]);
+  });
+});

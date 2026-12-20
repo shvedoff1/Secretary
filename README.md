@@ -298,6 +298,20 @@ Then just talk:
   (needs `OPENAI_API_KEY`).
 - `/remember у нас поездка в Бали` then `@bot где корт поближе?`
 
+## Splid nicknames
+
+In a connected group, use `/alias Кабан = Александр Иванов` or address the bot
+with `@bot запомни, Кабан — это Александр Иванов`. Use a unique name from
+`/members`. An existing nickname also works in `@bot Шведа ещё называем Шведос`
+when «Швед» is already known. Nicknames apply to both payers and participants
+in this chat. Case and extra spaces are ignored.
+
+- `/aliases` or `@bot какие клички ты знаешь?` lists learned nicknames.
+- `/unalias Кабан` or `@bot забудь кличку Кабан` removes one. Remove a nickname
+  before assigning it to someone else.
+- Correcting a preview with one unknown name teaches the bot when exactly one
+  member joins the corresponding role and the other role stays unchanged.
+
 ## Restaurant ratings in groups
 
 Each group has its own restaurant history in the existing SQLite database.

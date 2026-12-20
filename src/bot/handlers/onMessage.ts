@@ -1,3 +1,4 @@
+import { handleAliasText } from '../commands/aliases.js';
 import type { Context } from 'grammy';
 import {
   routeMessage,
@@ -32,6 +33,11 @@ export async function onMessage(ctx: Context): Promise<void> {
   const text = ctx.message?.text;
   if (!text || !ctx.chat || !ctx.from) return;
   if (text.startsWith('/')) return; // commands handled elsewhere
+
+  // Handle explicit nickname requests before passive memory can learn a stale mapping.
+  const quiet = isQuietChat(ctx);
+  if (!isForwarded(ctx.message) && (isAddressed(ctx) || (!quiet && addressesBotByName(text)))
+      && await handleAliasText(ctx, text)) return;
 
   // What the chat's MODE structurally allows: a tutor room learns no slang (the
   // tutor never speaks it) and never chimes in on its own — just question →
@@ -82,8 +88,6 @@ export async function onMessage(ctx: Context): Promise<void> {
   // replying to every single forward.
   // Listen-only chats (/listen) record forwards like any message but never mark
   // or answer them — only an explicit ping/reply makes the bot speak there.
-  const quiet = isQuietChat(ctx);
-
   if (!quiet && isForwardBufferEnabled() && isForwarded(ctx.message)) {
     bufferForward(ctx.chat.id, {
       messageId: ctx.message!.message_id,

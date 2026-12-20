@@ -55,6 +55,8 @@ export interface ExpenseDraft {
   profiteers: Split[];
   /** Hints we could not map to a member. Non-empty => submit is blocked. */
   unresolved: string[];
+  /** Role of a single missing name, for safe learning from preview edits. */
+  unresolvedRole?: 'payers' | 'profiteers';
   /** Diagnostics carried from parsing, surfaced in the preview. */
   confidence: number;
   notes?: string | null;

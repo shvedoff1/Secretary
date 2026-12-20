@@ -13,6 +13,7 @@ import { getChatMode, setChatTitle } from '../db/repos/chatSettings.repo.js';
 import { modeAllowsReactions } from '../modes.js';
 import { cmdGroup } from './commands/group.js';
 import { cmdMembers } from './commands/members.js';
+import { cmdAlias, cmdAliases, cmdUnalias } from './commands/aliases.js';
 import { cmdLink } from './commands/link.js';
 import { cmdWhoami } from './commands/whoami.js';
 import { cmdMemory, cmdRemember, cmdForget } from './commands/memory.js';
@@ -140,6 +141,9 @@ export function buildBot(token: string): Bot {
   bot.command('group', cmdGroup);
   bot.command('members', cmdMembers);
   bot.command('link', cmdLink);
+  bot.command('alias', cmdAlias);
+  bot.command('aliases', cmdAliases);
+  bot.command('unalias', cmdUnalias);
   bot.command('whoami', cmdWhoami);
   bot.command('memory', cmdMemory);
   bot.command('remember', cmdRemember);
@@ -238,6 +242,9 @@ export const BOT_COMMANDS = [
   { command: 'help', description: 'Что я умею' },
   { command: 'group', description: 'Подключить группу Splid' },
   { command: 'members', description: 'Участники группы' },
+  { command: 'alias', description: 'Привязать кличку к участнику Splid' },
+  { command: 'aliases', description: 'Клички участников Splid' },
+  { command: 'unalias', description: 'Удалить кличку участника Splid' },
   { command: 'link', description: 'Привязать аккаунт к участнику Splid' },
   { command: 'memory', description: 'Заметки чата' },
   { command: 'remember', description: 'Добавить заметку' },

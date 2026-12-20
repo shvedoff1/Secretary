@@ -37,6 +37,7 @@ describe('config OpenAI humorizer latency knobs', () => {
     for (const [k, v] of Object.entries(REQUIRED_ENV)) process.env[k] = v;
     delete process.env.OPENAI_REASONING_EFFORT;
     delete process.env.OPENAI_HUMOR_TIMEOUT_MS;
+    delete process.env.OPENAI_HUMOR_MODEL;
   });
 
   afterEach(() => {
@@ -52,9 +53,9 @@ describe('config OpenAI humorizer latency knobs', () => {
     expect(cfg.OPENAI_HUMOR_TIMEOUT_MS).toBe(20_000);
   });
 
-  it('defaults the humorizer model to gpt-6-sol', async () => {
+  it('defaults the humorizer model to gpt-6.2-sol', async () => {
     const { loadConfig } = await import('../src/config.js');
-    expect(loadConfig().OPENAI_HUMOR_MODEL).toBe('gpt-6-sol');
+    expect(loadConfig().OPENAI_HUMOR_MODEL).toBe('gpt-6.2-sol');
   });
 
   it('honours explicit overrides', async () => {

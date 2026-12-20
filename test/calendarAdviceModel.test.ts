@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // The advice block is prose the user reads and acts on before a flight, so it
 // is written by the PRECISE tier (ANTHROPIC_PRECISE_MODEL, Opus by default) —
 // on Haiku it invented airport terminals. ANTHROPIC_CALENDAR_MODEL only
-// overrides. Thinking is left to the model's default (adaptive on Opus 5) with
+// overrides. Thinking is left to the model's default (adaptive on Opus 5.5) with
 // max_tokens sized for it.
 
 const createMock = vi.fn(async () => ({ content: [{ type: 'text', text: 'выезжай к 18:00' }] }));
@@ -34,11 +34,11 @@ describe('calendar advice model', () => {
       ANTHROPIC_PRECISE_MODEL: undefined,
     });
     expect(
-      adviceModel({ ANTHROPIC_PRECISE_MODEL: 'claude-opus-5', ANTHROPIC_CALENDAR_MODEL: undefined }),
-    ).toBe('claude-opus-5');
+      adviceModel({ ANTHROPIC_PRECISE_MODEL: 'claude-opus-5-5', ANTHROPIC_CALENDAR_MODEL: undefined }),
+    ).toBe('claude-opus-5-5');
     await calendarAdviceLine({ noticeText: '🗓 …', kind: 'morning', hasEarly: false, funny: false });
     const req = createMock.mock.calls[0]![0] as { model: string; max_tokens: number; thinking?: unknown };
-    expect(req.model).toBe('claude-opus-5');
+    expect(req.model).toBe('claude-opus-5-5');
     expect(req.model).not.toMatch(/haiku/i);
     // Adaptive thinking is the model default — no explicit `thinking`, and the
     // token budget leaves room for it above the short visible answer.

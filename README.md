@@ -200,8 +200,8 @@ The SQLite database lives in `./data` (mounted as a volume).
 | `ANTHROPIC_MODEL` | no | `claude-sonnet-5-5` | Model id. Adaptive thinking is on for every turn; per-call token usage is logged as `assistant usage` |
 | `ANTHROPIC_EFFORT` | no | model default (`high` on Sonnet 5.5) | How hard the main model thinks: `low`/`medium`/`high`/`xhigh`/`max`. Set it as a GitHub Variable; the deploy passes it through |
 | `LLM_PROVIDER` | no | `anthropic` | `openai` runs EVERY model call (dialogue, scheduled tasks, chime, inline, calendar advice and all hidden passes) on the OpenAI Responses API with the same prompts, context and tools. Needs `OPENAI_API_KEY`; `ANTHROPIC_API_KEY` is then optional. Set as a GitHub Variable. `deepseek` does the same on DeepSeek's Anthropic-compatible endpoint (needs `DEEPSEEK_API_KEY`, see below) |
-| `OPENAI_ASSISTANT_MODEL` | no | `gpt-6-sol` | Dialogue model on `openai` (stands in for `ANTHROPIC_MODEL`) |
-| `OPENAI_PRECISE_MODEL` | no | `gpt-6-astra` | Precise tier on `openai` — the calendar digest advice (stands in for `ANTHROPIC_PRECISE_MODEL`/`ANTHROPIC_CALENDAR_MODEL`) |
+| `OPENAI_ASSISTANT_MODEL` | no | `gpt-6.2-sol` | Dialogue model on `openai` (stands in for `ANTHROPIC_MODEL`) |
+| `OPENAI_PRECISE_MODEL` | no | `gpt-6.3-astra` | Precise tier on `openai` — the calendar digest advice (stands in for `ANTHROPIC_PRECISE_MODEL`/`ANTHROPIC_CALENDAR_MODEL`) |
 | `OPENAI_CHEAP_MODEL` | no | `gpt-6-luna` | Every hidden pass on `openai` (memory, lexicon, episodes, profiles, condense, classifier, watch verdicts, reconcile) |
 | `OPENAI_ASSISTANT_EFFORT` / `OPENAI_PRECISE_EFFORT` / `OPENAI_CHEAP_EFFORT` | no | `medium` / `medium` / `low` | Reasoning effort per tier: `none\|minimal\|low\|medium\|high\|xhigh` (`none` omits the field) |
 | `DEEPSEEK_API_KEY` | on `deepseek` | — | DeepSeek key (GitHub Secret). Also pays for web search there |
@@ -215,10 +215,10 @@ The SQLite database lives in `./data` (mounted as a volume).
 | `TRANSCRIBE_FALLBACK_MODEL` / `TRANSCRIBE_FALLBACK_API_KEY` | no | `Systran/faster-whisper-small` / — | Model and (optional) key for the backup server |
 | `TRANSCRIBE_TIMEOUT_MS` / `TRANSCRIBE_FALLBACK_TIMEOUT_MS` | no | `60000` / `180000` | Per-attempt caps, so a hung OpenAI reaches the backup |
 | `ENABLE_LOCAL_WHISPER` | no (deploy) | — | GitHub Variable: `true` starts the `whisper` compose service (faster-whisper on CPU, ~1–1.5 GB RAM for `small`) and points the backup at it |
-| `OPENAI_TRANSCRIBE_MODEL` | no | `whisper-1` | Transcription model |
+| `OPENAI_TRANSCRIBE_MODEL` | no | `gpt-transcribe` | Transcription model |
 | `OPENAI_BASE_URL` | no | `https://api.openai.com/v1` | Override for an OpenAI-compatible endpoint |
 | `ENABLE_HUMOR` | no | `false` | Rewrite the **tone** of plain-chat replies via a cheap OpenAI model (facts preserved; factual/tool answers untouched). Needs `OPENAI_API_KEY` |
-| `OPENAI_HUMOR_MODEL` | no | `gpt-6-sol` | Model used for the humorizer pass (and the expense quip). Set to a cheaper model (e.g. `gpt-5-mini`) to cut cost |
+| `OPENAI_HUMOR_MODEL` | no | `gpt-6.2-sol` | Model used for the humorizer pass (and the expense quip). Set to a cheaper model (e.g. `gpt-5-mini`) to cut cost |
 | `OPENAI_REASONING_EFFORT` | no | `low` | Reasoning effort sent to the humorizer/quip model. gpt-5-family models reason before answering by default (the reason the pass felt far slower than Claude); `low` keeps it quick while still doing a real rewrite (`minimal` came out lazy — near-verbatim). Use `none` to omit the field for non-reasoning models (e.g. gpt-4o-mini). One of `none\|minimal\|low\|medium\|high` |
 | `OPENAI_HUMOR_TIMEOUT_MS` | no | `20000` | Hard cap (ms) on a single humorizer/quip OpenAI call; on timeout the humorizer falls back to the original text and the quip is skipped |
 | `ENABLE_EXPENSE_QUIP` | no | `true` | Append a short OpenAI joke to the "✅ Записано" confirmation after an expense is confirmed (display-only, added post-write, so it can't corrupt amounts/names). Needs `OPENAI_API_KEY`; reuses `OPENAI_HUMOR_MODEL` |
@@ -263,7 +263,7 @@ The SQLite database lives in `./data` (mounted as a volume).
 | `CALENDAR_SOON_MINUTES` | no | `60` | Minutes before a timed event to send the «скоро …» ping |
 | `CALENDAR_SOON_TRAVEL_MINUTES` | no | `180` | The same ping for **travel** events (flight/train/airport-shaped titles, detected deterministically): they need a runway — a flight pinged 60 min before departure is a missed flight |
 | `CALENDAR_MAX_PER_CHAT` | no | `4` | Connected calendars per chat |
-| `ANTHROPIC_PRECISE_MODEL` | no | `claude-opus-5` | The «precise» tier for user-facing text where a wrong detail costs more than the tokens (calendar digest advice). Tiny volume, strongest model |
+| `ANTHROPIC_PRECISE_MODEL` | no | `claude-opus-5-5` | The «precise» tier for user-facing text where a wrong detail costs more than the tokens (calendar digest advice). Tiny volume, strongest model |
 | `ANTHROPIC_CALENDAR_MODEL` | no | = `ANTHROPIC_PRECISE_MODEL` | Model that writes the advice/quip block under a reminder (the event list itself is deterministic). Set only to override the precise tier for this one use |
 | `ENABLE_FLIGHTS` | no | `true` | Flight tools: `flight_status` («проверь статус рейса K6829») and `watch_flight` («следи за рейсом, напиши если отменят/перенесут» — the bot polls the flight and posts on cancel/reschedule/gate/boarding/takeoff/landing; list with `/flight`). Both appear only when a feed key is set (`AERODATABOX_API_KEY`, `AEROAPI_KEY` or `AVIATIONSTACK_API_KEY`) |
 | `AERODATABOX_API_KEY` | no | — | **Preferred provider**: AeroDataBox — the only feed with real *Boarding/GateClosed* statuses (where the airport publishes them); free tier 600 units/mo, Pro ~$5/mo. Wins over the other two when set; if it fails (lapsed subscription, timeout) the request falls through to the next configured feed |

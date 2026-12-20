@@ -3,7 +3,8 @@ import { loadConfig } from '../../config.js';
 import { getProvider } from '../../core/registry.js';
 import { ProviderError } from '../../core/provider.js';
 import type { Member } from '../../core/types.js';
-import { normalizeName } from '../../util/ids.js';
+import { aliasTarget } from '../../core/people.js';
+import { getAliasMap, syncPeople } from '../../db/repos/nameAlias.repo.js';
 import { isValidCurrencyCode } from '../../util/money.js';
 import {
   canManageChat,
@@ -912,6 +913,7 @@ export async function cmdSetMemory(ctx: Context): Promise<void> {
   }
   // "Replace" the chat's memory: wipe stored items and pin this one note.
   clearMemoryItems(id);
+  clearProfiles(id);
   insertPinned(id, text);
   await ctx.reply(`🧠 Память чата ${id} перезаписана.`);
 }
@@ -936,6 +938,7 @@ export async function cmdClearMemory(ctx: Context): Promise<void> {
     return;
   }
   clearMemoryItems(id);
+  clearProfiles(id);
   clearTurns(id);
   await ctx.reply(`🧹 Память и история диалога чата ${id} очищены.`);
 }
@@ -1104,11 +1107,12 @@ export async function cmdSetLink(ctx: Context): Promise<void> {
     return;
   }
   const members = await membersOf(cfg.provider_name, cfg.provider_group_id);
-  const q = normalizeName(query);
-  const member =
-    members.find((m) => normalizeName(m.name) === q) ??
-    members.find((m) => m.initials && normalizeName(m.initials) === q) ??
-    members.find((m) => normalizeName(m.name).includes(q));
+  if (getChatConfig(id)?.provider_group_id !== cfg.provider_group_id) {
+    await ctx.reply('Группа изменилась. Повтори /setlink.');
+    return;
+  }
+  syncPeople(id, cfg.provider_group_id, members);
+  const member = aliasTarget(query, members, getAliasMap(id));
   if (!member) {
     await ctx.reply(`Не нашёл участника «${query}» в Splid этого чата. /chat ${id}`);
     return;

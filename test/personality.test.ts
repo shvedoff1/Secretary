@@ -85,24 +85,8 @@ describe('migration 029 backfill', () => {
 
     const { getDb } = await import('../src/db/client.js');
     const db = getDb();
-    // Synthetic pre-029 state: chat_settings as it stands before the personality
-    // migration (its shape is untouched by 027/028), recorded at version 28.
-    db.exec('CREATE TABLE schema_version (version INTEGER NOT NULL)');
-    db.prepare('INSERT INTO schema_version (version) VALUES (28)').run();
-    db.exec(
-      `CREATE TABLE chat_settings (
-         chat_id            INTEGER PRIMARY KEY,
-         timezone           TEXT,
-         updated_at         INTEGER NOT NULL,
-         mode               TEXT,
-         trusted            INTEGER NOT NULL DEFAULT 0,
-         chime_disabled     INTEGER NOT NULL DEFAULT 0,
-         humor_disabled     INTEGER NOT NULL DEFAULT 0,
-         reactions_disabled INTEGER NOT NULL DEFAULT 0,
-         slang_disabled     INTEGER NOT NULL DEFAULT 0,
-         title              TEXT
-       )`,
-    );
+    const { migrateThrough } = await import('./migrateThrough.js');
+    migrateThrough(db, 28);
     const ins = db.prepare(
       'INSERT INTO chat_settings (chat_id, mode, updated_at) VALUES (?, ?, 1)',
     );

@@ -1,19 +1,11 @@
 import type { Context } from 'grammy';
 import { getProvider } from '../../core/registry.js';
 import type { Member } from '../../core/types.js';
-import { normalizeName } from '../../util/ids.js';
+import { aliasTarget } from '../../core/people.js';
+import { getAliasMap, syncPeople } from '../../db/repos/nameAlias.repo.js';
 import { getChatConfig } from '../../db/repos/chatConfig.repo.js';
 import { upsertMapping } from '../../db/repos/memberMap.repo.js';
 import { isAdmin } from '../../db/repos/users.repo.js';
-
-function findMember(members: Member[], query: string): Member | undefined {
-  const q = normalizeName(query);
-  return (
-    members.find((m) => normalizeName(m.name) === q) ??
-    members.find((m) => m.initials && normalizeName(m.initials) === q) ??
-    members.find((m) => normalizeName(m.name).includes(q))
-  );
-}
 
 export async function cmdLink(ctx: Context): Promise<void> {
   if (!ctx.chat || !ctx.from) return;
@@ -54,9 +46,14 @@ export async function cmdLink(ctx: Context): Promise<void> {
     return;
   }
 
-  const member = findMember(members, query);
+  if (getChatConfig(ctx.chat.id)?.provider_group_id !== cfg.provider_group_id) {
+    await ctx.reply('Группа изменилась. Повтори /link.');
+    return;
+  }
+  syncPeople(ctx.chat.id, cfg.provider_group_id, members);
+  const member = aliasTarget(query, members, getAliasMap(ctx.chat.id));
   if (!member) {
-    await ctx.reply(`Не нашёл участника «${query}» в Splid. Список: /members`);
+    await ctx.reply(`Не удалось однозначно определить участника «${query}» в Splid. Список: /members`);
     return;
   }
 

@@ -46,6 +46,7 @@ export function renderDraft(
     if (roster && roster.length > 0) {
       lines.push(`Участники группы: ${roster.join(', ')}`);
     }
+    lines.push('Клички можно проверить и подтвердить через /aliases.');
     lines.push('✏️ Ответь на это сообщение и уточни, кто это (напр. «это Миша»).');
   }
   if (draft.notes) lines.push(`📝 ${draft.notes}`);

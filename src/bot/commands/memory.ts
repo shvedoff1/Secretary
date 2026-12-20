@@ -7,6 +7,7 @@ import {
 } from '../../db/repos/memoryItem.repo.js';
 import { clearTurns } from '../../db/repos/conversation.repo.js';
 import { clearProfiles } from '../../db/repos/profile.repo.js';
+import { handleAliasText } from './aliases.js';
 import { rememberNote } from '../flows/assist.js';
 
 export async function cmdMemory(ctx: Context): Promise<void> {
@@ -37,7 +38,7 @@ export async function cmdMemory(ctx: Context): Promise<void> {
   await ctx.reply(
     `🧠 Память чата (${items.length} записей):\n${body}${tail}\n\n` +
       '📌 — закреплено (не забывается), 🎭 — стиль/повадки, ⏳ — текущее состояние ' +
-      '(само забудется). Забыть один пункт: /forget <номер>. Стереть всё (и историю диалога): /forget',
+      '(само забудется). Забыть один пункт: /forget <номер>. Стереть всё (включая клички и историю диалога): /forget',
   );
 }
 
@@ -48,6 +49,7 @@ export async function cmdRemember(ctx: Context): Promise<void> {
     await ctx.reply('Использование: /remember <что запомнить>');
     return;
   }
+  if (await handleAliasText(ctx, 'запомни ' + note)) return;
   await ctx.reply(rememberNote(ctx.chat.id, note).replace(/^Запомнил\.$/, '🧠 Запомнил.'));
 }
 

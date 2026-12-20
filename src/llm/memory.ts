@@ -42,6 +42,9 @@ person's notable CURRENT state. Split them into:
 - "user" scope — facts about ONE person. Set "subject" to that person's name (use the
   sender name, or the named person the message is about).
 
+For a stated nickname use a standalone chat trait «Рыжий — это Степан».
+Never infer one from jokes, guesses, corrections that retract a nickname, or questions.
+
 Each fact also has a "kind":
 - "trait" — durable, identity-level knowledge that stays true for months («серфит»,
   «живёт на Бали», «женат на Кате», «работает в крипте»). The default.

@@ -1,3 +1,4 @@
+import { personLabels } from './people.repo.js';
 import { getDb } from '../client.js';
 
 /**
@@ -71,6 +72,15 @@ export function listProfiles(chatId: number): ProfileCard[] {
     )
     .all(chatId) as Row[];
   return rows.map(mapRow);
+}
+
+// Only the read projection is enriched. Never write joined names back as
+// profile keys or the next refresh will create duplicate cards.
+export function profilesForContext(chatId: number) {
+  const cards = listProfiles(chatId);
+  if (chatId >= 0 || !cards.length) return cards;
+  const label = personLabels(chatId);
+  return cards.map(c => c.subject ? { ...c, subject: label(c.subject) } : c);
 }
 
 /** How many cards the chat holds. */

@@ -110,7 +110,7 @@ export interface AssistantContext {
   /** The admin's own persona description for the «custom» preset (chat_settings.persona_prompt). */
   personaPrompt?: string | null;
   defaultCurrency: string;
-  members: { name: string; initials?: string }[];
+  members: { name: string; initials?: string; aliases?: string[] }[];
   senderName: string;
   /** Sender's Telegram @username (no @), for tools that need a handle. */
   senderUsername?: string | null;

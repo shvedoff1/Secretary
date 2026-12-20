@@ -115,6 +115,11 @@ jobs:
               echo "FATAL: docker-compose.yml is empty (COMPOSE_B64 missing)"; exit 1
             fi
 
+            # Keep the running bot intact if the OpenAI key is missing.
+            if [ "${LLM_PROVIDER:-}" = openai ] && [ -z "${OPENAI_API_KEY:-}" ]; then
+              echo "OPENAI_API_KEY is required for OpenAI"; exit 1
+            fi
+
             # Bot env file
             cat > .env <<EOF2
             BOT_TOKEN=$BOT_TOKEN
@@ -220,6 +225,9 @@ jobs:
             docker compose ps
             # Confirm Anthropic is reachable from the box (expect 200/401, not 403).
             sleep 3
+            if [ "${LLM_PROVIDER:-}" = openai ]; then
+              docker compose exec -T bot node -e "import('./dist/config.js').then(({loadConfig})=>{const c=loadConfig(); console.log('OpenAI routing',c.LLM_PROVIDER,c.OPENAI_ASSISTANT_MODEL,c.OPENAI_ASSISTANT_EFFORT,c.OPENAI_PRECISE_MODEL,c.OPENAI_CHEAP_MODEL)})"
+            fi
             docker compose exec -T bot node -e "fetch('https://api.anthropic.com/v1/models',{headers:{'x-api-key':process.env.ANTHROPIC_API_KEY||'','anthropic-version':'2023-06-01'}}).then(r=>console.log('anthropic reachable, status',r.status)).catch(e=>console.log('anthropic check failed:',e.message))" || true
             if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
               docker compose exec -T bot node -e "fetch('https://api.deepseek.com/models',{headers:{authorization:'Bearer '+(process.env.DEEPSEEK_API_KEY||'')}}).then(r=>console.log('deepseek reachable, status',r.status)).catch(e=>console.log('deepseek check failed:',e.message))" || true
@@ -248,11 +256,12 @@ jobs:
           OPENAI_HUMOR_MODEL: ${{ secrets.OPENAI_HUMOR_MODEL || vars.OPENAI_HUMOR_MODEL }}
           OPENAI_REASONING_EFFORT: ${{ secrets.OPENAI_REASONING_EFFORT || vars.OPENAI_REASONING_EFFORT }}
           OPENAI_HUMOR_TIMEOUT_MS: ${{ secrets.OPENAI_HUMOR_TIMEOUT_MS || vars.OPENAI_HUMOR_TIMEOUT_MS }}
-          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER || vars.LLM_PROVIDER }}
-          OPENAI_ASSISTANT_MODEL: ${{ secrets.OPENAI_ASSISTANT_MODEL || vars.OPENAI_ASSISTANT_MODEL }}
-          OPENAI_ASSISTANT_EFFORT: ${{ secrets.OPENAI_ASSISTANT_EFFORT || vars.OPENAI_ASSISTANT_EFFORT }}
-          OPENAI_PRECISE_MODEL: ${{ secrets.OPENAI_PRECISE_MODEL || vars.OPENAI_PRECISE_MODEL }}
-          OPENAI_PRECISE_EFFORT: ${{ secrets.OPENAI_PRECISE_EFFORT || vars.OPENAI_PRECISE_EFFORT }}
+          # Set the ASTRA_TRIAL repository variable to false and redeploy to restore prior routing.
+          LLM_PROVIDER: ${{ vars.ASTRA_TRIAL != 'false' && 'openai' || secrets.LLM_PROVIDER || vars.LLM_PROVIDER }}
+          OPENAI_ASSISTANT_MODEL: ${{ vars.ASTRA_TRIAL != 'false' && 'gpt-6.3-astra' || secrets.OPENAI_ASSISTANT_MODEL || vars.OPENAI_ASSISTANT_MODEL }}
+          OPENAI_ASSISTANT_EFFORT: ${{ vars.ASTRA_TRIAL != 'false' && 'medium' || secrets.OPENAI_ASSISTANT_EFFORT || vars.OPENAI_ASSISTANT_EFFORT }}
+          OPENAI_PRECISE_MODEL: ${{ vars.ASTRA_TRIAL != 'false' && 'gpt-6.3-astra' || secrets.OPENAI_PRECISE_MODEL || vars.OPENAI_PRECISE_MODEL }}
+          OPENAI_PRECISE_EFFORT: ${{ vars.ASTRA_TRIAL != 'false' && 'medium' || secrets.OPENAI_PRECISE_EFFORT || vars.OPENAI_PRECISE_EFFORT }}
           OPENAI_CHEAP_MODEL: ${{ secrets.OPENAI_CHEAP_MODEL || vars.OPENAI_CHEAP_MODEL }}
           OPENAI_CHEAP_EFFORT: ${{ secrets.OPENAI_CHEAP_EFFORT || vars.OPENAI_CHEAP_EFFORT }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}

@@ -212,7 +212,7 @@ describe('LLM_PROVIDER=openai', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[0]![0]).toBe('https://api.openai.com/v1/responses');
     const first = JSON.parse(fetchMock.mock.calls[0]![1].body);
-    expect(first.model).toBe('gpt-6-sol');
+    expect(first.model).toBe('gpt-6.2-sol');
     expect(first.reasoning).toEqual({ effort: 'medium' });
     expect(typeof first.instructions).toBe('string');
     expect(first.instructions.length).toBeGreaterThan(100);
@@ -255,9 +255,9 @@ describe('LLM_PROVIDER=openai', () => {
     const { loadConfig } = await import('../src/config.js');
     const { openaiTierFor } = await import('../src/llm/client.js');
     const cfg = loadConfig();
-    expect(openaiTierFor(cfg.ANTHROPIC_MODEL, cfg)).toEqual({ model: 'gpt-6-sol', effort: 'medium' });
-    expect(openaiTierFor(cfg.ANTHROPIC_PRECISE_MODEL, cfg)).toEqual({ model: 'gpt-6-astra', effort: 'medium' });
-    expect(openaiTierFor('claude-calendar-x', cfg).model).toBe('gpt-6-astra');
+    expect(openaiTierFor(cfg.ANTHROPIC_MODEL, cfg)).toEqual({ model: 'gpt-6.2-sol', effort: 'medium' });
+    expect(openaiTierFor(cfg.ANTHROPIC_PRECISE_MODEL, cfg)).toEqual({ model: 'gpt-6.3-astra', effort: 'medium' });
+    expect(openaiTierFor('claude-calendar-x', cfg).model).toBe('gpt-6.3-astra');
     expect(openaiTierFor(cfg.ANTHROPIC_SUMMARY_MODEL, cfg)).toEqual({ model: 'gpt-6-luna', effort: 'low' });
     expect(openaiTierFor(cfg.ANTHROPIC_CLASSIFY_MODEL, cfg).model).toBe('gpt-6-luna');
   });

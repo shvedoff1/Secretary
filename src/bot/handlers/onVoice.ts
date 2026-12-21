@@ -1,6 +1,7 @@
 import type { Context } from 'grammy';
 import { loadConfig } from '../../config.js';
 import { logger } from '../../logger.js';
+import { handleAliasText } from '../commands/aliases.js';
 import { isAddressed } from '../triggers.js';
 import { runAndRespond, senderName } from '../flows/assist.js';
 import { learnFromMessage } from '../flows/lexicon.js';
@@ -150,6 +151,11 @@ export async function onVoice(ctx: Context): Promise<void> {
   // (Not in a listen-only chat: there every note is transcribed, so the DM would
   // be a second copy of the whole chat.)
   if (!listenOnly) void dmTranscriptToAdmin(ctx, transcript);
+
+  if ((!listenOnly || addressed) && !isForwarded(ctx.message) && await handleAliasText(ctx, transcript)) {
+    await clearWriting(ctx);
+    return;
+  }
 
   // Learn the chat's slang from the transcript too — every message counts, not
   // just the ones we reply to. Fire-and-forget and best-effort. A FORWARDED voice

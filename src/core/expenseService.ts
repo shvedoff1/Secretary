@@ -1,6 +1,6 @@
 import type { ParsedExpense, ExpenseDraft, Member, Split } from './types.js';
 import { normalizeName } from '../util/ids.js';
-import { sameGivenName } from './nameAliases.js';
+import { sameGivenName, nicknameForms } from './nameAliases.js';
 
 const ME_HINTS = new Set(['me', 'я', 'i', 'myself', 'мне', 'меня']);
 const ALL_HINTS = new Set([
@@ -24,23 +24,43 @@ export function resolveHint(
   aliases?: Map<string, string>,
 ): string | null {
   const n = normalizeName(hint);
-  if (ME_HINTS.has(n)) return senderMemberId;
+  if (!n) return null;
+  if (ME_HINTS.has(n)) return members.some(m => m.id === senderMemberId) ? senderMemberId : null;
 
   // chat-specific learned aliases win (the user taught these explicitly)
   if (aliases) {
     const id = aliases.get(n);
-    if (id && members.some((m) => m.id === id)) return id;
+    // A departed member's nickname must not fall through to a namesake.
+    if (id) {
+      if (members.some(m => m.id !== id && normalizeName(m.name) === n)) return null;
+      return members.some(m => m.id === id) ? id : null;
+    }
   }
 
   // exact name
-  const exact = members.find((m) => normalizeName(m.name) === n);
-  if (exact) return exact.id;
+  const exact = members.filter((m) => normalizeName(m.name) === n);
+  if (exact.length) return exact.length === 1 ? exact[0]!.id : null;
 
   // exact initials
-  const byInitials = members.find(
+  const byInitials = members.filter(
     (m) => m.initials && normalizeName(m.initials) === n,
   );
-  if (byInitials) return byInitials.id;
+  if (byInitials.length) return byInitials.length === 1 ? byInitials[0]!.id : null;
+
+  if (aliases?.size) {
+    const ids = new Set<string>();
+    const folded = n.replace(/ё/g, 'е');
+    for (const [nickname, id] of aliases) {
+      if (nicknameForms(nickname).includes(folded)) ids.add(id);
+    }
+    if (ids.size) {
+      for (const m of members) {
+        if (normalizeName(m.name).replace(/ё/g, 'е').split(' ').includes(folded)) ids.add(m.id);
+      }
+      const [id] = ids;
+      return ids.size === 1 && members.some(m => m.id === id) ? id! : null;
+    }
+  }
 
   // startsWith / contains (first-name match etc.)
   const partial = members.filter(
@@ -75,7 +95,7 @@ export function buildDraft(args: {
   // --- Payers ---
   let payers: Split[];
   if (parsed.payerHints.length === 0) {
-    if (senderMemberId) {
+    if (senderMemberId && members.some(m => m.id === senderMemberId)) {
       payers = [{ memberId: senderMemberId }];
     } else {
       payers = [];

@@ -1,3 +1,4 @@
+import { importPeople } from './bot/flows/people.js';
 import { run } from '@grammyjs/runner';
 import { loadConfig } from './config.js';
 import { logger } from './logger.js';
@@ -47,6 +48,7 @@ async function main(): Promise<void> {
 
   migrate();
   ensureAdmin(cfg.ADMIN_TELEGRAM_ID);
+  void importPeople().catch(err => logger.warn({ err }, 'nickname import failed'));
 
   const bot = buildBot(cfg.BOT_TOKEN);
 

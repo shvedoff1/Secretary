@@ -1,3 +1,7 @@
+import { parseIdentity } from '../../core/people.js';
+import { normalizeName } from '../../util/ids.js';
+import { invalidateNicknameProfile } from './nameAlias.repo.js';
+import { personLabels } from './people.repo.js';
 import { getDb } from '../client.js';
 import {
   effectiveWeight,
@@ -33,6 +37,9 @@ function dedupKey(
         ? `u:${tgUserId}`
         : `s:${normalizeForDedup(subject)}`
       : scope;
+  // A question must never promote a passive guess into a confirmed alias.
+  const pair = parseIdentity(content);
+  if (pair) return `${who}|identity|${normalizeName(pair.alias)}|${normalizeName(pair.target)}`;
   return `${who}|${normalizeForDedup(content)}`;
 }
 export type MemorySource = 'passive' | 'explicit';
@@ -377,6 +384,13 @@ export function pruneMemory(chatId: number, max: number, halfLifeDays: number): 
   })(toDelete);
 }
 
+function personalizedItems(chatId: number) {
+  const items = getAllItems(chatId);
+  if (chatId >= 0 || !items.some(i => i.scope === 'user')) return items;
+  const label = personLabels(chatId);
+  return items.map(i => i.scope === 'user' ? { ...i, subject: label(i.subject, i.tgUserId) } : i);
+}
+
 /** Build the tight working set to inject into the assistant context. */
 export function getMemoryForContext(
   chatId: number,
@@ -392,7 +406,7 @@ export function getMemoryForContext(
     personaBudget?: number;
   },
 ): ContextSelection {
-  return selectForContext(getAllItems(chatId), {
+  return selectForContext(personalizedItems(chatId), {
     now: Date.now(),
     halfLifeDays: opts.halfLifeDays,
     senderTgUserId: opts.senderTgUserId,
@@ -417,7 +431,7 @@ export function searchMemory(
   query: string,
   opts: { about?: string | null; limit: number; halfLifeDays: number },
 ): MemoryHit<MemoryItem>[] {
-  return searchMemoryItems(getAllItems(chatId), query, {
+  return searchMemoryItems(personalizedItems(chatId), query, {
     about: opts.about ?? null,
     limit: opts.limit,
     now: Date.now(),
@@ -531,6 +545,7 @@ export function editMemoryItemContent(chatId: number, id: number, content: strin
     | undefined;
   if (!row) return null;
   const text = content.trim();
+  if (row.content !== text) invalidateNicknameProfile(chatId,id);
   const key = dedupKey(row.scope, row.tg_user_id, row.subject, text);
   const collision = getAllItems(chatId).find(
     (i) => i.id !== id && dedupKey(i.scope, i.tgUserId, i.subject, i.content) === key,
@@ -559,6 +574,7 @@ export function removeMemoryItem(chatId: number, id: number): string | null {
     .prepare('SELECT content FROM chat_memory_item WHERE id = ? AND chat_id = ?')
     .get(id, chatId) as { content: string } | undefined;
   if (!row) return null;
+  invalidateNicknameProfile(chatId,id);
   db.prepare('DELETE FROM chat_memory_item WHERE id = ? AND chat_id = ?').run(id, chatId);
   return row.content;
 }

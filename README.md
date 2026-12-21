@@ -304,19 +304,36 @@ Then just talk:
   (needs `OPENAI_API_KEY`).
 - `/remember у нас поездка в Бали` then `@bot где корт поближе?`
 
-## Splid nicknames
+## People and Splid nicknames
 
-In a connected group, use `/alias Кабан = Александр Иванов` or address the bot
-with `@bot запомни, Кабан — это Александр Иванов`. Use a unique name from
-`/members`. An existing nickname also works in `@bot Шведа ещё называем Шведос`
-when «Швед» is already known. Nicknames apply to both payers and participants
-in this chat. Case and extra spaces are ignored.
+Each Telegram group has its own directory. In a connected group, write
+`@bot запомни, Рыжий это Степан`, `/remember Рыжий это Степан` or
+`/alias Рыжий = Степан Иванов`. Use a unique name from `/members`.
+`/link Рыжий` links your Telegram account to the same person. A nickname
+works in conversation, for payer and participant hints, and in uneven splits.
+Common Russian case forms such as «за Рыжего» are matched conservatively.
 
-- `/aliases` or `@bot какие клички ты знаешь?` lists learned nicknames.
-- `/unalias Кабан` or `@bot забудь кличку Кабан` removes one. Remove a nickname
-  before assigning it to someone else.
+- `/aliases` lists bindings and suggestions. To confirm a suggestion, use
+  `/alias Рыжий = Степан Иванов`. If two people have the very same name,
+  use unique initials or distinguish the names in Splid.
+- `/unalias Рыжий`, «забудь кличку Рыжий» or `/forget N` for the corresponding
+  memory item removes the binding. Remove an existing alias before reassigning it.
+  A full `/forget` also clears nickname bindings. It doesn't edit recorded expenses.
 - Correcting a preview with one unknown name teaches the bot when exactly one
   member joins the corresponding role and the other role stays unchanged.
+
+Migration 041 attaches pre-existing aliases to memory items. At startup and
+when the roster is fetched, the bot checks new and edited facts. Only direct,
+standalone explicit statements with an unambiguous roster match are imported
+automatically. Passive extractions and conflicting candidates need confirmation.
+This doesn't mine raw chat logs, journal entries or profile prose. An offline
+provider leaves the queue for the next successful fetch.
+
+Cards are composed at read time from the current roster, confirmed aliases,
+Telegram links, per-user facts and profile summaries. Expense turns only receive
+roster names, initials and confirmed aliases. A rename follows the Splid ID.
+Switching Splid groups expires old previews and clears old Telegram bindings.
+Facts stay in the chat. Confirm nicknames again and run `/link` in the new group.
 
 ## Restaurant ratings in groups
 

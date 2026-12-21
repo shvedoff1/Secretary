@@ -118,3 +118,23 @@ export function sameGivenName(a: string, b: string): boolean {
   for (const x of canonicalsOf(b)) if (ca.has(x)) return true;
   return false;
 }
+
+// Generate a small set of common Russian case forms from a KNOWN nickname.
+// Do not stem arbitrary input or choose between two plausible owners.
+export function nicknameForms(alias: string): string[] {
+  const name = normalizeName(alias).replace(/ё/g, 'е');
+  const forms = [name];
+  if (!/^[а-я]{3,}$/.test(name)) return forms;
+  if (/(ый|ой|ий)$/.test(name)) {
+    const stem = name.slice(0, -2);
+    const soft = name.endsWith('ий') && !/[кгх]$/.test(stem);
+    for (const suffix of soft ? ['его','ему','им','ем'] : ['ого','ому','ым','ом']) {
+      forms.push(stem + suffix);
+    }
+  } else if (/[бвгджзклмнпрстфхцчшщ]$/.test(name)) {
+    for (const suffix of ['а','у','ом']) forms.push(name + suffix);
+  } else if (/[ая]$/.test(name)) {
+    forms.push(name.slice(0,-1) + (name.endsWith('я') ? 'ю' : 'у'));
+  }
+  return forms;
+}

@@ -1,6 +1,7 @@
 import { foodAllowedIn, isPrivateChat, splidActiveIn } from './core/chatScope.js';
 import { FOOD_NOOP, makeFoodReportHandler, withFoodCard } from './food/handler.js';
 import type { Bot } from 'grammy';
+import { expenseRoster, syncPeople } from './db/repos/nameAlias.repo.js';
 import { loadConfig } from './config.js';
 import { logger } from './logger.js';
 import { runAssistant } from './llm/assistant.js';
@@ -48,7 +49,7 @@ import {
   memorySubjects,
 } from './db/repos/memoryItem.repo.js';
 import { listEpisodes, recentEpisodes, episodeCount } from './db/repos/episode.repo.js';
-import { listProfiles } from './db/repos/profile.repo.js';
+import { profilesForContext } from './db/repos/profile.repo.js';
 import { renderEpisodeLine } from './episodes/render.js';
 import { buildTopicIndex } from './util/topicIndex.js';
 import { makeRecallMemoryHandler } from './bot/flows/assist.js';
@@ -146,6 +147,7 @@ async function runTask(bot: Bot, task: ScheduledTask): Promise<void> {
         members = await getProvider(chatCfg.provider_name).listMembers({
           groupId: chatCfg.provider_group_id,
         });
+        syncPeople(task.chatId, chatCfg.provider_group_id, members);
       } catch (err) {
         logger.warn({ err, chatId: task.chatId }, 'could not load members for scheduled task');
       }
@@ -196,11 +198,11 @@ async function runTask(bot: Bot, task: ScheduledTask): Promise<void> {
         profiles:
           mode === 'tutor' || !cfg.ENABLE_PROFILES || !cfg.ENABLE_MEMORY
             ? []
-            : listProfiles(task.chatId)
+            : profilesForContext(task.chatId)
                 .slice(0, cfg.PROFILE_CONTEXT_MAX)
                 .map((p) => ({ subject: p.subject, content: p.content })),
         defaultCurrency: chatCfg?.default_currency ?? cfg.DEFAULT_CURRENCY,
-        members: members.map((m) => ({ name: m.name, initials: m.initials })),
+        members: expenseRoster(task.chatId, members),
         memoryChat,
         memoryUsers,
         memoryPersona,

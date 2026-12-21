@@ -1,3 +1,4 @@
+import { attachLegacyAliases } from './repos/nameAlias.repo.js';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type Database from 'better-sqlite3';
@@ -34,6 +35,7 @@ export function migrate(): void {
     const sql = readFileSync(`${migrationsDir}${file}`, 'utf8');
     const run = db.transaction(() => {
       db.exec(sql);
+      if (version === 41) attachLegacyAliases();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(version);
     });
     run();

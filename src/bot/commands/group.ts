@@ -1,4 +1,5 @@
 import type { Context } from 'grammy';
+import { syncPeople } from '../../db/repos/nameAlias.repo.js';
 import { loadConfig } from '../../config.js';
 import { getProvider } from '../../core/registry.js';
 import { ProviderError } from '../../core/provider.js';
@@ -49,7 +50,9 @@ export async function cmdGroup(ctx: Context): Promise<void> {
 
   let count = 0;
   try {
-    count = (await provider.listMembers({ groupId })).length;
+    const members = await provider.listMembers({ groupId });
+    count = members.length;
+    syncPeople(ctx.chat.id, groupId, members);
   } catch {
     /* non-fatal */
   }

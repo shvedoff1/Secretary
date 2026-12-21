@@ -61,7 +61,7 @@ import {
   removeMemoryItem,
 } from '../../db/repos/memoryItem.repo.js';
 import { listEpisodes, recentEpisodes, episodeCount } from '../../db/repos/episode.repo.js';
-import { listProfiles } from '../../db/repos/profile.repo.js';
+import { profilesForContext } from '../../db/repos/profile.repo.js';
 import { renderEpisodeLine } from '../../episodes/render.js';
 import { searchEpisodes } from '../../episodes/search.js';
 import { buildTopicIndex } from '../../util/topicIndex.js';
@@ -135,8 +135,8 @@ import {
 } from '../../db/repos/pingList.repo.js';
 import { parseHHMM, describeWindows, type MuteWindow } from '../../util/pingMute.js';
 import { normalizeName } from '../../util/ids.js';
-import { correctedAlias, saveNickname } from './nicknames.js';
-import { getAliasMap } from '../../db/repos/nameAlias.repo.js';
+import { correctedAlias } from './nicknames.js';
+import { expenseRoster, getAliasMap, saveNickname, syncPeople } from '../../db/repos/nameAlias.repo.js';
 import {
   addTurn,
   recentTurns,
@@ -965,6 +965,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
       members = await getProvider(chatCfg.provider_name).listMembers({
         groupId: chatCfg.provider_group_id,
       });
+      syncPeople(chatId, chatCfg.provider_group_id, members);
     } catch (err) {
       logger.warn({ err }, 'could not load members for context');
     }
@@ -1017,7 +1018,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
       text: args.historyText,
       senderName: senderName(ctx),
       source: args.source,
-      members: members.map((m) => m.name),
+      members: expenseRoster(chatId, members).flatMap(m => [m.name, ...(m.aliases ?? [])]),
       recent: history.slice(-3).map((t) => `${t.senderName ?? (t.role === 'assistant' ? 'бот' : '?')}: ${t.content}`),
     });
     if (verdict === 'expense') gate = 'classifier';
@@ -1133,7 +1134,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
         mode,
         personaPrompt,
         defaultCurrency: chatCfg?.default_currency ?? cfg.DEFAULT_CURRENCY,
-        members: members.map((m) => ({ name: m.name, initials: m.initials })),
+        members: expenseRoster(chatId, members),
         memoryChat: memorySel.chat.map((i) => ({ content: i.content })),
         memoryUsers: memorySel.users.map((u) => ({
           subject: u.subject,
@@ -1148,11 +1149,11 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
         episodeTotal,
         memoryTopics,
         // Profile cards: the maintained portrait (chat card first, freshest people
-        // next — listProfiles orders that way). Memory-gated like the fact sections.
+        // next — profilesForContext orders that way). Memory-gated like the fact sections.
         profiles:
           memoryFree || mode === 'tutor' || !cfg.ENABLE_PROFILES || !cfg.ENABLE_MEMORY
             ? []
-            : listProfiles(chatId)
+            : profilesForContext(chatId)
                 .slice(0, cfg.PROFILE_CONTEXT_MAX)
                 .map((p) => ({ subject: p.subject, content: p.content })),
         expenseOnly,
@@ -1264,6 +1265,10 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
         'Чтобы записывать траты в Splid, подключи группу: /group <код-приглашения>. ' +
           'Это опционально — без него я и так помогу: напоминания, поиск, заметки. 🤙',
       );
+      return 'replied';
+    }
+    if (getChatConfig(chatId)?.provider_group_id !== chatCfg.provider_group_id) {
+      await ctx.reply('Группа Splid изменилась. Отправь трату заново.');
       return 'replied';
     }
     const senderMapping = getMapping(chatId, tgUserId);
@@ -1438,6 +1443,7 @@ async function rewordPendingInner(
     members = await getProvider(chatCfg.provider_name).listMembers({
       groupId: chatCfg.provider_group_id,
     });
+    syncPeople(chatId, chatCfg.provider_group_id, members);
   } catch (err) {
     logger.warn({ err }, 'could not load members for reword');
   }
@@ -1459,7 +1465,7 @@ async function rewordPendingInner(
   const result = await runAssistant(
     {
       defaultCurrency: chatCfg.default_currency,
-      members: members.map((m) => ({ name: m.name, initials: m.initials })),
+      members: expenseRoster(chatId, members),
       senderName: senderName(ctx),
       timezone: getTimezone(chatId),
       splidConnected: splidActiveIn(chatId),
@@ -1519,6 +1525,10 @@ async function rewordPendingInner(
     return;
   }
 
+  if (getChatConfig(chatId)?.provider_group_id !== chatCfg.provider_group_id) {
+    await ctx.reply('Группа Splid изменилась. Отправь трату заново.');
+    return;
+  }
   const senderMapping = getMapping(chatId, tgUserId);
   const draft = buildDraft({
     parsed: toParsedExpense(rewordInput),

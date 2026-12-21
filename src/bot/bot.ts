@@ -58,6 +58,7 @@ import {
   cmdEpisodes,
   cmdProfile,
 } from './commands/admin.js';
+import { cmdRecipes } from './handlers/onRecipe.js';
 import { onMessage } from './handlers/onMessage.js';
 import { onPhoto } from './handlers/onPhoto.js';
 import { onDocument } from './handlers/onDocument.js';
@@ -160,6 +161,7 @@ export function buildBot(token: string): Bot {
   bot.command('restaurants', cmdRestaurants);
   bot.command('slang', cmdSlang);
   bot.command('rules', cmdRules);
+  bot.command('recipes', cmdRecipes);
   bot.command('food', cmdFood);
   bot.command('trata', cmdTrata);
   bot.command('ping', cmdPing);
@@ -261,6 +263,7 @@ export const BOT_COMMANDS = [
   { command: 'restaurants', description: 'Рейтинг ресторанов и отзывы этого чата' },
   { command: 'slang', description: 'Словечки, которые я подхватил из чата' },
   { command: 'rules', description: 'Правила поведения в этом чате (/rules add <текст>)' },
+  { command: 'recipes', description: 'Вишлист рецептов в этой теме' },
   { command: 'food', description: 'Дневник еды: калории за день/неделю, цель' },
   { command: 'trata', description: 'Слова, которые я считаю тратами' },
   { command: 'ping', description: 'Пингануть состав (/ping show — глянуть без пинга)' },

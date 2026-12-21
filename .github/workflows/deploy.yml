@@ -91,7 +91,7 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
-          envs: DEPLOY_IMAGE,GHCR_USER,GHCR_TOKEN,BOT_TOKEN,ANTHROPIC_API_KEY,ADMIN_TELEGRAM_ID,COMPOSE_B64,ANTHROPIC_MODEL,ANTHROPIC_EFFORT,DEFAULT_CURRENCY,OPENAI_API_KEY,ENABLE_HUMOR,OPENAI_HUMOR_MODEL,OPENAI_REASONING_EFFORT,OPENAI_HUMOR_TIMEOUT_MS,LLM_PROVIDER,OPENAI_ASSISTANT_MODEL,OPENAI_ASSISTANT_EFFORT,OPENAI_PRECISE_MODEL,OPENAI_PRECISE_EFFORT,OPENAI_CHEAP_MODEL,OPENAI_CHEAP_EFFORT,DEEPSEEK_API_KEY,DEEPSEEK_ASSISTANT_MODEL,DEEPSEEK_PRECISE_MODEL,DEEPSEEK_CHEAP_MODEL,DEEPSEEK_VISION_MODEL,DEEPSEEK_THINKING,DEEPSEEK_FALLBACK,DEEPSEEK_SEARCH,ENABLE_LOCAL_WHISPER,TRANSCRIBE_FALLBACK_BASE_URL,TRANSCRIBE_FALLBACK_MODEL,AEROAPI_KEY,AVIATIONSTACK_API_KEY,AERODATABOX_API_KEY
+          envs: DEPLOY_IMAGE,GHCR_USER,GHCR_TOKEN,BOT_TOKEN,ANTHROPIC_API_KEY,ADMIN_TELEGRAM_ID,COMPOSE_B64,ANTHROPIC_MODEL,ANTHROPIC_EFFORT,DEFAULT_CURRENCY,OPENAI_API_KEY,ENABLE_HUMOR,OPENAI_HUMOR_MODEL,OPENAI_REASONING_EFFORT,OPENAI_HUMOR_TIMEOUT_MS,LLM_PROVIDER,OPENAI_ASSISTANT_MODEL,OPENAI_ASSISTANT_EFFORT,OPENAI_PRECISE_MODEL,OPENAI_PRECISE_EFFORT,OPENAI_CHEAP_MODEL,OPENAI_CHEAP_EFFORT,RECIPE_DRAFT_TOKEN,RECIPE_SITE_URL,RECIPE_MODEL,RECIPE_EFFORT,DEEPSEEK_API_KEY,DEEPSEEK_ASSISTANT_MODEL,DEEPSEEK_PRECISE_MODEL,DEEPSEEK_CHEAP_MODEL,DEEPSEEK_VISION_MODEL,DEEPSEEK_THINKING,DEEPSEEK_FALLBACK,DEEPSEEK_SEARCH,ENABLE_LOCAL_WHISPER,TRANSCRIBE_FALLBACK_BASE_URL,TRANSCRIBE_FALLBACK_MODEL,AEROAPI_KEY,AVIATIONSTACK_API_KEY,AERODATABOX_API_KEY
           script: |
             set -euo pipefail
 
@@ -185,7 +185,7 @@ jobs:
             # needs DEEPSEEK_API_KEY). Photos run on DeepSeek Flash; PDFs and outages go to
             # DEEPSEEK_FALLBACK (auto = Claude if ANTHROPIC_API_KEY, else OpenAI).
             # Each value is only written when set, so unset keeps the in-app defaults.
-            for v in DEEPSEEK_API_KEY DEEPSEEK_ASSISTANT_MODEL DEEPSEEK_PRECISE_MODEL DEEPSEEK_CHEAP_MODEL DEEPSEEK_VISION_MODEL DEEPSEEK_THINKING DEEPSEEK_FALLBACK DEEPSEEK_SEARCH TRANSCRIBE_FALLBACK_MODEL; do
+            for v in RECIPE_DRAFT_TOKEN RECIPE_SITE_URL RECIPE_MODEL RECIPE_EFFORT DEEPSEEK_API_KEY DEEPSEEK_ASSISTANT_MODEL DEEPSEEK_PRECISE_MODEL DEEPSEEK_CHEAP_MODEL DEEPSEEK_VISION_MODEL DEEPSEEK_THINKING DEEPSEEK_FALLBACK DEEPSEEK_SEARCH TRANSCRIBE_FALLBACK_MODEL; do
               if [ -n "${!v:-}" ]; then echo "$v=${!v}" >> .env; fi
             done
             # Optional: local Whisper as the BACKUP speech-to-text (compose profile
@@ -229,6 +229,35 @@ jobs:
               docker compose exec -T bot node -e "import('./dist/config.js').then(({loadConfig})=>{const c=loadConfig(); console.log('OpenAI routing',c.LLM_PROVIDER,c.OPENAI_ASSISTANT_MODEL,c.OPENAI_ASSISTANT_EFFORT,c.OPENAI_PRECISE_MODEL,c.OPENAI_CHEAP_MODEL)})"
             fi
             docker compose exec -T bot node -e "fetch('https://api.anthropic.com/v1/models',{headers:{'x-api-key':process.env.ANTHROPIC_API_KEY||'','anthropic-version':'2023-06-01'}}).then(r=>console.log('anthropic reachable, status',r.status)).catch(e=>console.log('anthropic check failed:',e.message))" || true
+            # Check the live bot without messaging a chat or creating a draft.
+            docker compose exec -T bot node --input-type=module <<'JS'
+            import { loadConfig } from './dist/config.js';
+            import { recipesConfigured } from './dist/recipes/site.js';
+            import { randomUUID } from 'node:crypto';
+            const cfg = loadConfig();
+            const request = (url, options) => fetch(url, {
+              ...options, redirect: 'error', signal: AbortSignal.timeout(15000),
+            });
+            try {
+              const menu = await request('https://api.telegram.org/bot' + cfg.BOT_TOKEN + '/getMyCommands');
+              const registered = (await menu.json()).result?.some(c => c.command === 'recipes');
+              console.log('Recipe menu registered:', !!registered);
+              if (!recipesConfigured()) {
+                console.log('Recipe integration disabled. Check token, site URL and OpenAI key.');
+              } else {
+                const url = new URL('/api/recipe-drafts/' + randomUUID(), cfg.RECIPE_SITE_URL);
+                const options = { method: 'PUT', body: '{}', headers: { 'content-type': 'application/json' } };
+                const anonymous = await request(url, options);
+                options.headers.authorization = 'Bearer ' + cfg.RECIPE_DRAFT_TOKEN;
+                const authenticated = await request(url, options);
+                console.log('Recipe API anonymous/authenticated:', anonymous.status, authenticated.status);
+                if (anonymous.status !== 401 || authenticated.status !== 422) process.exitCode = 1;
+              }
+            } catch {
+              console.error('Recipe deployment check failed');
+              process.exitCode = 1;
+            }
+            JS
             if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
               docker compose exec -T bot node -e "fetch('https://api.deepseek.com/models',{headers:{authorization:'Bearer '+(process.env.DEEPSEEK_API_KEY||'')}}).then(r=>console.log('deepseek reachable, status',r.status)).catch(e=>console.log('deepseek check failed:',e.message))" || true
             fi
@@ -250,6 +279,10 @@ jobs:
           ANTHROPIC_EFFORT: ${{ vars.ANTHROPIC_EFFORT }}
           DEFAULT_CURRENCY: ${{ vars.DEFAULT_CURRENCY }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          RECIPE_DRAFT_TOKEN: ${{ secrets.RECIPE_DRAFT_TOKEN }}
+          RECIPE_SITE_URL: ${{ vars.RECIPE_SITE_URL || github.repository == 'shvedoff1/Secretary' && 'https://shvedov.tech' || '' }}
+          RECIPE_MODEL: ${{ vars.RECIPE_MODEL }}
+          RECIPE_EFFORT: ${{ vars.RECIPE_EFFORT }}
           # Tolerate either store: tokens live in Secrets here, but config-ish
           # flags also fit Variables — take whichever is set (|| = first non-empty).
           ENABLE_HUMOR: ${{ secrets.ENABLE_HUMOR || vars.ENABLE_HUMOR }}

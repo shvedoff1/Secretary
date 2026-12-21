@@ -27,6 +27,7 @@ export interface ModelRequest {
   tools: Anthropic.ToolUnion[];
   messages: Anthropic.MessageParam[];
   effort: ReasoningEffort;
+  jsonOutput?: { name: string; schema: Record<string, unknown> };
   /** Per-attempt cap (default 120s). */
   timeoutMs?: number;
   /** Retries after the first attempt (default 3); a latency-bound pass sends 0. */
@@ -287,6 +288,9 @@ export async function createOpenAIMessage(req: ModelRequest): Promise<ModelTurn>
     ...(tools.length > 0 ? { tools } : {}),
     max_output_tokens: req.maxTokens,
     ...(req.effort === 'none' ? {} : { reasoning: { effort: req.effort } }),
+    ...(req.jsonOutput ? {
+      text: { format: { type: 'json_schema', strict: true, ...req.jsonOutput } },
+    } : {}),
     store: false,
   };
 

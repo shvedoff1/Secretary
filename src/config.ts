@@ -76,6 +76,11 @@ const ConfigSchema = z.object({
   // ignored (we never transcribe). OpenAI's audio API is called over plain HTTP,
   // so no extra npm dependency is needed.
   OPENAI_API_KEY: z.string().min(1).optional(),
+  // Recipe generation is opt-in per forum topic and always uses OpenAI.
+  RECIPE_DRAFT_TOKEN: z.string().min(32).optional(),
+  RECIPE_SITE_URL: z.url({ protocol: /^https$/ }).optional(),
+  RECIPE_MODEL: z.string().min(1).optional(),
+  RECIPE_EFFORT: z.enum(['medium', 'high', 'xhigh']).default('high'),
   OPENAI_TRANSCRIBE_MODEL: z.string().default('gpt-transcribe'),
   // Priming text sent to the transcription API as `prompt`. The model uses it to
   // bias spelling/vocabulary — nudging it toward this bot's domain (expenses,

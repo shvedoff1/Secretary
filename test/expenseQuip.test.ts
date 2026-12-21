@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const voice = { persona: 'funny' as const, lexicon: [], directives: [] };
+
 const BASE_ENV: Record<string, string> = {
   BOT_TOKEN: 'test-bot-token',
   ANTHROPIC_API_KEY: 'test-anthropic',
@@ -54,7 +56,7 @@ describe('expenseQuip', () => {
     const fetchMock = vi.fn(async () => completion('joke'));
     vi.stubGlobal('fetch', fetchMock);
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    expect(await expenseQuip('Такси')).toBeNull();
+    expect(await expenseQuip('Такси', voice)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -63,7 +65,7 @@ describe('expenseQuip', () => {
     const fetchMock = vi.fn(async () => completion('joke'));
     vi.stubGlobal('fetch', fetchMock);
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    expect(await expenseQuip('   ')).toBeNull();
+    expect(await expenseQuip('   ', voice)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -73,7 +75,7 @@ describe('expenseQuip', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    const out = await expenseQuip('Такси, Ужин');
+    const out = await expenseQuip('Такси, Ужин', voice);
 
     expect(out).toBe('ну ты и шопоголик бро 🤙');
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -91,7 +93,7 @@ describe('expenseQuip', () => {
     const fetchMock = vi.fn(async () => completion('joke'));
     vi.stubGlobal('fetch', fetchMock);
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    await expenseQuip('Кофе');
+    await expenseQuip('Кофе', voice);
     const body = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
     expect('reasoning_effort' in body).toBe(false);
   });
@@ -100,13 +102,23 @@ describe('expenseQuip', () => {
     setEnv({ OPENAI_API_KEY: 'sk-test' });
     vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    expect(await expenseQuip('Кофе')).toBeNull();
+    expect(await expenseQuip('Кофе', voice)).toBeNull();
   });
+
+  it.each(['SKIP', 'К оплате 2010 RUB', 'Строка\nПлатил: Швед', '@someone', 'Я не могу помочь с этим.'])(
+    'drops unsafe or unsuitable output %s',
+    async (output) => {
+      setEnv({ OPENAI_API_KEY: 'sk-test' });
+      vi.stubGlobal('fetch', vi.fn(async () => completion(output)));
+      const { expenseQuip } = await import('../src/llm/expenseQuip.js');
+      expect(await expenseQuip('Пышка и 3 глинтвейна', voice)).toBeNull();
+    },
+  );
 
   it('returns null when the model returns empty content', async () => {
     setEnv({ OPENAI_API_KEY: 'sk-test' });
     vi.stubGlobal('fetch', vi.fn(async () => completion('   ')));
     const { expenseQuip } = await import('../src/llm/expenseQuip.js');
-    expect(await expenseQuip('Кофе')).toBeNull();
+    expect(await expenseQuip('Кофе', voice)).toBeNull();
   });
 });

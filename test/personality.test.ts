@@ -165,11 +165,11 @@ describe('humor persona per preset', () => {
   it('maps presets to tone-pass personas, custom carrying the admin description', async () => {
     const { humorPersonaForMode } = await import('../src/llm/humorize.js');
     expect(humorPersonaForMode('secretary')).toBe('surfer');
-    expect(humorPersonaForMode('assistant')).toBe('surfer');
+    expect(humorPersonaForMode('assistant')).toBe('calm');
     expect(humorPersonaForMode('dota')).toBe('dota');
     expect(humorPersonaForMode('funny')).toBe('funny');
     expect(humorPersonaForMode('custom', 'ты пират')).toEqual({ custom: 'ты пират' });
-    expect(humorPersonaForMode('custom', null)).toBe('surfer');
+    expect(humorPersonaForMode('custom', null)).toEqual(humorPersonaForMode('assistant'));
   });
 
   it('gives the custom persona its own rewrite prompt with the hard fact rules intact', async () => {

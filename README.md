@@ -47,7 +47,9 @@ added without touching the core.
 - **Expense quip**: after you **confirm** an expense, a cheap OpenAI model appends a short
   joke to the bottom of the "✅ Записано" message (on by default). It's added after the
   expense is already written, so it's display-only and can never corrupt amounts/names.
-  Toggle with `ENABLE_EXPENSE_QUIP`.
+  It follows the chat preset, custom persona, curated style notes and enabled
+  slang. Changing the voice while a preview is open drops the old line.
+  Toggle with `ENABLE_EXPENSE_QUIP` or disable jokes for the chat with `/humor`.
 - **Lexicon learning**: the bot quietly reads every message and, in batches, learns the
   slang and distorted word-forms the chat uses (e.g. «тип» for «типа», «братик») via a
   cheap model, then picks up that lingo in its own replies — in ALL of them, including the

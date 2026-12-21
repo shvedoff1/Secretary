@@ -4,28 +4,52 @@ import { formatMoney } from '../../util/money.js';
 import { createPending, type PendingSource } from '../../db/repos/pending.repo.js';
 import { previewKeyboard } from '../keyboards.js';
 import { setEditTarget } from '../editTargets.js';
-import { setQuip } from '../quipCache.js';
-import { expenseQuip } from '../../llm/expenseQuip.js';
-import { getChatMode, isChatHumorEnabled } from '../../db/repos/chatSettings.repo.js';
+import { beginQuip, clearQuip, takeQuip } from '../quipCache.js';
+import { expenseQuip, isExpenseQuipEnabled, type QuipVoice } from '../../llm/expenseQuip.js';
+import { humorPersonaForMode } from '../../llm/humorize.js';
+import { getChatMode, getPersonaPrompt, isChatHumorEnabled } from '../../db/repos/chatSettings.repo.js';
+import { getVoiceLexicon } from '../../db/repos/lexicon.repo.js';
+import { getVoiceDirectives } from '../../db/repos/memoryItem.repo.js';
+import { loadConfig } from '../../config.js';
 import { modeAllowsHumor } from '../../modes.js';
+import { logger } from '../../logger.js';
 
-/**
- * Generate the expense's comic riff in the BACKGROUND and stash it by pendingId,
- * so the confirmation can render it instantly without an OpenAI call on the button
- * tap. Fire-and-forget and best-effort: any failure just leaves no cached joke.
- * Called when a preview is shown (and again after a reword changes the title).
- * Skipped entirely for a chat whose humor was switched off (/humor <chatId> off)
- * or whose MODE doesn't joke at all (the calm assistant, the tutor).
- */
+function quipVoice(chatId: number): QuipVoice | null {
+  try {
+    if (!isExpenseQuipEnabled()) return null;
+    const mode = getChatMode(chatId);
+    if (!modeAllowsHumor(mode) || !isChatHumorEnabled(chatId)) return null;
+    const cfg = loadConfig();
+    return {
+      persona: humorPersonaForMode(mode, mode === 'custom' ? getPersonaPrompt(chatId) : null),
+      lexicon: cfg.ENABLE_SLANG ? getVoiceLexicon(chatId, cfg.LEXICON_MAX_TERMS) : [],
+      directives: cfg.ENABLE_MEMORY
+        ? getVoiceDirectives(chatId, cfg.MEMORY_CONTEXT_PERSONA, cfg.MEMORY_HALFLIFE_DAYS)
+        : [],
+    };
+  } catch (err) {
+    // Style lookup is optional, including after a successful provider write.
+    logger.warn({ err, chatId }, 'expense voice unavailable');
+    return null;
+  }
+}
+
+// Never wait for generation on the confirmation path.
 export function prepareQuip(pendingId: string, title: string, chatId: number): void {
-  if (!modeAllowsHumor(getChatMode(chatId)) || !isChatHumorEnabled(chatId)) return;
-  void expenseQuip(title)
-    .then((quip) => {
-      if (quip) setQuip(pendingId, quip);
-    })
-    .catch(() => {
-      /* decorative; never surfaces */
-    });
+  const voice = quipVoice(chatId);
+  if (!voice) return clearQuip(pendingId);
+  const finish = beginQuip(pendingId, JSON.stringify(voice));
+  void expenseQuip(title, voice).then(finish).catch(() => finish(null));
+}
+
+// The admin can change /mode, /prompt, /humor or /slang between preview and tap.
+export function takeCurrentQuip(pendingId: string, chatId: number): string | undefined {
+  const voice = quipVoice(chatId);
+  if (!voice) {
+    clearQuip(pendingId);
+    return;
+  }
+  return takeQuip(pendingId, JSON.stringify(voice));
 }
 
 export function renderDraft(

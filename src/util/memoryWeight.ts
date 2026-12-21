@@ -124,6 +124,10 @@ function byWeightDesc(now: number, halfLifeDays: number) {
     effectiveWeight(b, now, halfLifeDays) - effectiveWeight(a, now, halfLifeDays);
 }
 
+export function selectPersona(items: WeightedItem[], now: number, halfLifeDays: number, limit: number) {
+  return items.filter(i => i.scope === 'persona').sort(byWeightDesc(now, halfLifeDays)).slice(0, limit);
+}
+
 /**
  * Pick the tight working set to inject into the LLM context: the top shared chat
  * facts, the top facts about the current sender, and a fact or two about each other
@@ -151,10 +155,7 @@ export function selectForContext(items: WeightedItem[], b: ContextBudgets): Cont
 
   // Voice/style directives ride in their own section, so a chat with a rich persona
   // never spends its factual chat budget on tone instructions.
-  const persona = items
-    .filter((i) => i.scope === 'persona')
-    .sort(cmp)
-    .slice(0, b.personaBudget ?? 20);
+  const persona = selectPersona(items, b.now, b.halfLifeDays, b.personaBudget ?? 20);
 
   const userItems = items.filter((i) => i.scope === 'user' && i.tgUserId !== null);
 

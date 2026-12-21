@@ -135,14 +135,13 @@ describe('expense quip gating by chat preset', () => {
     const assist = await load();
     void assist;
     const settings = await import('../src/db/repos/chatSettings.repo.js');
-    const { prepareQuip } = await import('../src/bot/flows/preview.js');
-    const { takeQuip } = await import('../src/bot/quipCache.js');
+    const { prepareQuip, takeCurrentQuip } = await import('../src/bot/flows/preview.js');
     const { applyModeDefaults, modeSpec } = await import('../src/modes.js');
     settings.setChatMode(-3, 'assistant');
     applyModeDefaults(-3, modeSpec('assistant'));
 
     prepareQuip('pending-1', 'Такси 500', -3);
     await new Promise((r) => setTimeout(r, 10));
-    expect(takeQuip('pending-1')).toBeUndefined();
+    expect(takeCurrentQuip('pending-1', -3)).toBeUndefined();
   });
 });

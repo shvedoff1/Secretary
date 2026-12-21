@@ -7,6 +7,7 @@ import {
   effectiveWeight,
   normalizeForDedup,
   selectForContext,
+  selectPersona,
   selectForPrune,
   MAX_IMPORTANCE,
   MIN_IMPORTANCE,
@@ -611,4 +612,12 @@ export function clearMemoryItems(chatId: number): void {
   const db = getDb();
   db.prepare('DELETE FROM chat_memory_item WHERE chat_id = ?').run(chatId);
   db.prepare('DELETE FROM chat_memory_sample WHERE chat_id = ?').run(chatId);
+}
+
+/** Only curated style notes may reach the optional confirmation aside. */
+export function getVoiceDirectives(chatId: number, limit: number, halfLifeDays: number): string[] {
+  const rows = getDb()
+    .prepare("SELECT * FROM chat_memory_item WHERE chat_id = ? AND scope = 'persona'")
+    .all(chatId) as ItemRow[];
+  return selectPersona(rows.map(mapRow), Date.now(), halfLifeDays, limit).map(item => item.content);
 }

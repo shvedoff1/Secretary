@@ -13,12 +13,21 @@ export function isHumorEnabled(): boolean {
   return cfg.ENABLE_HUMOR && !!cfg.OPENAI_API_KEY;
 }
 
+// Shared character descriptions for rewriting replies and composing a new
+// one-liner. Only the former needs rewrite instructions and worked examples.
+export const HUMOR_VOICES = {
+  surfer: `a permanently chilled-out, slightly stoned surfer bro who finds everything hilarious, cackles at random nonsense, and talks in loose slang.`,
+  dota: `a cocky SCHOOLKID who is convinced he is a great Dota 2 teacher/coach — condescending in a funny way, lecturing everyone like a sensei at the blackboard, dropping Dota slang everywhere.`,
+  funny: `a cheerful JOKESTER — quick with puns, wordplay and good-natured ribbing, speaking plain lively everyday language like a funny friend. Avoid themed slang.`,
+  calm: 'A calm, friendly assistant. Use dry, understated wit and ordinary language. Avoid catchphrases, forced slang and emoji.',
+} as const;
+
 // Heavy rewrite with a loud persona, but the FACTS stay locked. The prompt
 // pushes HARD for a real transformation (a shy touch-up that echoes the input
 // verbatim wasn't landing) — concrete rewrite moves, an anti-copy rule, and a
 // worked example — while still forbidding any change to numbers, names, links or
 // the language.
-const HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: a permanently chilled-out, slightly stoned surfer bro who finds everything hilarious, cackles at random nonsense, and talks in loose slang.
+const HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: ${HUMOR_VOICES.surfer}
 
 This is a REWRITE, not a touch-up. Rework it hard — do not just tack a word onto the front and hand the rest back unchanged:
 - Rebuild the sentences from scratch: change their order, split or merge them, swap the phrasing and rhythm. Do NOT reuse whole phrases or sentences from the input verbatim — the only things copied exactly are the locked facts listed below.
@@ -48,7 +57,7 @@ Length: keep it punchy. You can stretch a little for the joke, but don't turn a 
 // by a schoolkid who fancies himself a Dota 2 teacher, so the tone pass must
 // speak THAT persona instead of the surfer (otherwise OpenAI would wash the
 // dota voice back into surfer slang).
-const DOTA_HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: a cocky SCHOOLKID who is convinced he is a great Dota 2 teacher/coach — condescending in a funny way, lecturing everyone like a sensei at the blackboard, dropping Dota slang everywhere.
+const DOTA_HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: ${HUMOR_VOICES.dota}
 
 This is a REWRITE, not a touch-up. Rework it hard — do not just tack a word onto the front and hand the rest back unchanged:
 - Rebuild the sentences from scratch: change their order, split or merge them, swap the phrasing and rhythm. Do NOT reuse whole phrases or sentences from the input verbatim — the only things copied exactly are the locked facts listed below.
@@ -76,7 +85,7 @@ Length: keep it punchy. You can stretch a little for the joke, but don't turn a 
 
 // The plain jokester: same heavy-rewrite contract, no surfer (and no dota) theme
 // — just gags, wordplay and good-natured ribbing in everyday language.
-const FUNNY_HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: a cheerful JOKESTER — quick with puns, wordplay and good-natured ribbing, laughing easily, speaking plain lively everyday language (NO surfer slang like «чилл»/«вайб»/«бро», NO gamer slang — just a funny friend).
+const FUNNY_HUMOR_SYSTEM_PROMPT = `You are the voice of a Telegram bot, cranked all the way up. Your job is to TRANSFORM the bot's reply into a wild, in-character rewrite: ${HUMOR_VOICES.funny}
 
 This is a REWRITE, not a touch-up. Rework it hard — do not just tack a word onto the front and hand the rest back unchanged:
 - Rebuild the sentences from scratch: change their order, split or merge them, swap the phrasing and rhythm. Do NOT reuse whole phrases or sentences from the input verbatim — the only things copied exactly are the locked facts listed below.
@@ -135,7 +144,7 @@ Length: keep it punchy. You can stretch a little for the bit, but don't turn a o
  * custom persona description. Callers derive it from the chat's preset via
  * {@link humorPersonaForMode}.
  */
-export type HumorPersona = 'surfer' | 'dota' | 'funny' | { custom: string };
+export type HumorPersona = keyof typeof HUMOR_VOICES | { custom: string };
 
 /**
  * Appended to every persona: the chat is an adults' group, and the reply being
@@ -151,15 +160,18 @@ function personaPrompt(persona?: HumorPersona): string {
     base = buildCustomHumorSystemPrompt(persona.custom);
   } else if (persona === 'dota') base = DOTA_HUMOR_SYSTEM_PROMPT;
   else if (persona === 'funny') base = FUNNY_HUMOR_SYSTEM_PROMPT;
-  else base = HUMOR_SYSTEM_PROMPT;
+  else if (persona === 'calm') {
+    base = `${HUMOR_VOICES.calm} Rewrite the reply with a light touch.
+Keep every fact, name, number, link, handle and code exactly as written.
+Preserve the language and formatting. Output only the rewritten reply.`;
+  } else base = HUMOR_SYSTEM_PROMPT;
   return `${base}\n\n${HUMOR_ADULT_CONTENT_NOTE}`;
 }
 
 /**
  * The tone-pass persona for a chat's preset. `customPrompt` is the chat's stored
  * persona description (only read for the «custom» preset); a custom chat with no
- * description yet falls back to the default surfer voice — in practice that path
- * is idle, since the custom preset ships with the humorizer switched off.
+ * description follows the calm preset even if an admin explicitly enables jokes.
  */
 export function humorPersonaForMode(
   mode: ChatMode,
@@ -167,8 +179,9 @@ export function humorPersonaForMode(
 ): HumorPersona {
   if (mode === 'dota') return 'dota';
   if (mode === 'funny') return 'funny';
-  if (mode === 'custom' && customPrompt) return { custom: customPrompt };
-  return 'surfer';
+  if (mode === 'secretary') return 'surfer';
+  if (mode === 'custom' && customPrompt?.trim()) return { custom: customPrompt.trim() };
+  return 'calm';
 }
 
 /** A slang/distorted word this chat uses, as fed to the humorizer. */
@@ -179,16 +192,17 @@ export interface HumorLexiconTerm {
 
 /**
  * Build the humorizer system prompt, optionally appending the chat's learned
- * slang so the rewrite speaks in the group's own lingo. This is the ONLY place
- * the lexicon reaches a model now — Claude sees clean history/context, and the
- * OpenAI tone-pass is where the chat's voice gets applied. Empty/absent lexicon
+ * slang so the rewrite speaks in the group's own lingo. Empty/absent lexicon
  * → the plain prompt unchanged, so nothing shows up for a fresh chat.
  */
 export function buildHumorSystemPrompt(
   lexicon?: HumorLexiconTerm[],
   persona?: HumorPersona,
 ): string {
-  const base = personaPrompt(persona);
+  return withChatLexicon(personaPrompt(persona), lexicon);
+}
+
+export function withChatLexicon(base: string, lexicon?: HumorLexiconTerm[]): string {
   const terms = (lexicon ?? []).filter((t) => t.term.trim());
   if (terms.length === 0) return base;
   const lines = terms.map(({ term, gloss }) =>

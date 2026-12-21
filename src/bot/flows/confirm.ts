@@ -10,9 +10,9 @@ import {
 } from '../../db/repos/pending.repo.js';
 import { recordAudit } from '../../db/repos/audit.repo.js';
 import { previewKeyboard } from '../keyboards.js';
-import { renderConfirmed, nameMapFromMembers } from './preview.js';
+import { renderConfirmed, nameMapFromMembers, takeCurrentQuip } from './preview.js';
 import { clearEditTarget } from '../editTargets.js';
-import { takeQuip, clearQuip } from '../quipCache.js';
+import { clearQuip } from '../quipCache.js';
 import { logger } from '../../logger.js';
 
 /** Handles callback queries with the `e:` prefix (expense preview actions). */
@@ -114,7 +114,7 @@ async function submit(
     // preview was shown — read it from the cache (no OpenAI call here, so the
     // confirmation renders instantly). Display-only and added after the write, so
     // it can never affect the recorded data; absent → confirmation shown without it.
-    const quip = takeQuip(pendingId) ?? null;
+    const quip = takeCurrentQuip(pendingId, pending.chatId);
     await safeEdit(
       ctx,
       renderConfirmed(pending.draft, nameMapFromMembers(members), cfg.provider_name, quip),

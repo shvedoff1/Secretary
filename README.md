@@ -397,3 +397,12 @@ group trigger rules.
 
 Runs as a single long-polling process (no public HTTPS/webhook needed). grammY supports
 webhooks with the same handlers if you later want to scale.
+
+## Recipe wishlist in Telegram forum topics
+
+1. Deploy the site endpoint first. Set the same random `RECIPE_DRAFT_TOKEN` in both repositories' Actions secrets (generate once with `openssl rand -hex 32`). Set the bot's `RECIPE_SITE_URL` Actions variable to the HTTPS origin. It also needs the existing `OPENAI_API_KEY` secret regardless of the main assistant provider. For local setup use the equivalent environment variables.
+2. Allow the bot to see ordinary Telegram messages. Make it a group admin or disable privacy mode in BotFather and re-add the bot. Existing access rules still apply. Use a trusted group for all members to participate. Listen-only mode disables the wishlist.
+3. A bot manager runs `/recipes on` inside a dedicated topic. Use `/recipes` for status, `/recipes style …` for up to 3000 characters of shared preferences, `/recipes reset` for the default restaurant style, and `/recipes off` to stop. See the [Russian prompt for creating a preset](RECIPE-PRESET.md).
+4. Write “Ризотто с трюфелем”. Reply to the idea, draft link or clarification to continue. “Чем заменить вино?” asks a question. “Замени на бульон” revises the same URL. Everyone with bot access in the topic can collaborate. Anyone with the URL can read the draft, even after the topic is disabled.
+
+The cheap OpenAI tier filters candidate text messages in enabled topics. Each accepted request goes to `RECIPE_MODEL` (defaults to `OPENAI_PRECISE_MODEL`) with `RECIPE_EFFORT` (default `high`). A second pass reviews proposed writes. Both are optional Actions variables. The bot stores requests, replies and draft IDs in SQLite and sends the original brief, up to eight recent turns on that dish, the topic preset and current recipe to OpenAI. The site receives the structured recipe and revision only. Model checks cannot guarantee food safety or a tested result.

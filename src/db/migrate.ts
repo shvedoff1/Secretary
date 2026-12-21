@@ -35,7 +35,7 @@ export function migrate(): void {
     const sql = readFileSync(`${migrationsDir}${file}`, 'utf8');
     const run = db.transaction(() => {
       db.exec(sql);
-      if (version === 40) attachLegacyAliases();
+      if (version === 41) attachLegacyAliases();
       db.prepare('INSERT INTO schema_version (version) VALUES (?)').run(version);
     });
     run();

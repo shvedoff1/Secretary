@@ -7,6 +7,7 @@ import { closeDb } from './db/client.js';
 import { ensureAdmin } from './db/repos/users.repo.js';
 import { expireOld } from './db/repos/pending.repo.js';
 import { buildBot, BOT_COMMANDS } from './bot/bot.js';
+import { runRecipes } from './recipes/worker.js';
 import { runDueTasks } from './scheduler.js';
 import { runDueWatches } from './watch/poller.js';
 import { runDueCalendarFetches } from './calendar/poller.js';
@@ -50,6 +51,8 @@ async function main(): Promise<void> {
   void importPeople().catch(err => logger.warn({ err }, 'nickname import failed'));
 
   const bot = buildBot(cfg.BOT_TOKEN);
+
+  runRecipes(bot.api); // Resume any unfinished drafts after a restart.
 
   // Periodically expire stale pending previews.
   const sweeper = setInterval(() => {

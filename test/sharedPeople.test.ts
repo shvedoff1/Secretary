@@ -61,10 +61,10 @@ beforeEach(() => {
 });
 afterEach(() => closeDb());
 
-it('upgrades a real v39 DB, including aliases without a corresponding pinned note', () => {
+it.each([39, 40])('upgrades a real v%i DB with legacy aliases and missing notes', (version) => {
   closeDb();
   const db = getDb();
-  migrateThrough(db, 39);
+  migrateThrough(db, version);
   connect();
   const id = insertPinned(-1, '«Рыжий» — это Степан Иванов');
   db.prepare('INSERT INTO name_alias(chat_id,alias,member_id,member_name) VALUES (?,?,?,?)').run(

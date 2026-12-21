@@ -41,7 +41,7 @@ describe('transcribe', () => {
   });
 
   it('uploads audio as multipart and returns the trimmed transcript', async () => {
-    setEnv({ OPENAI_API_KEY: 'sk-test', OPENAI_TRANSCRIBE_MODEL: 'whisper-1' });
+    setEnv({ OPENAI_API_KEY: 'sk-test' });
     const fetchMock = vi.fn(
       async () =>
         new Response(JSON.stringify({ text: '  потратил 500 на такси  ' }), { status: 200 }),
@@ -61,7 +61,7 @@ describe('transcribe', () => {
     expect(init.body).toBeInstanceOf(FormData);
 
     const body = init.body as FormData;
-    expect(body.get('model')).toBe('whisper-1');
+    expect(body.get('model')).toBe('gpt-transcribe');
     expect(body.get('file')).toBeInstanceOf(Blob);
     // Domain-priming prompt is sent by default to bias spelling toward expenses.
     expect(body.get('prompt')).toMatch(/трат/);

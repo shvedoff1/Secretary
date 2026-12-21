@@ -52,8 +52,8 @@ const ConfigSchema = z.object({
   DEEPSEEK_FALLBACK: z.enum(['auto', 'anthropic', 'openai', 'none']).default('auto'),
   // web_search on deepseek → DeepSeek Search + Fetch APIs (per-request billing).
   DEEPSEEK_SEARCH: boolish.default(true),
-  OPENAI_ASSISTANT_MODEL: z.string().default('gpt-6-sol'),
-  OPENAI_PRECISE_MODEL: z.string().default('gpt-6-astra'),
+  OPENAI_ASSISTANT_MODEL: z.string().default('gpt-6.2-sol'),
+  OPENAI_PRECISE_MODEL: z.string().default('gpt-6.3-astra'),
   OPENAI_CHEAP_MODEL: z.string().default('gpt-6-luna'),
   // Reasoning depth per tier; 'none' omits the field.
   OPENAI_ASSISTANT_EFFORT: z
@@ -71,13 +71,18 @@ const ConfigSchema = z.object({
   // tokens do — a calendar digest's «выезжай к 17:30, терминал…» before a
   // flight. Small volume (a few short calls a day per chat), so the strongest
   // model is affordable there; the chat itself stays on ANTHROPIC_MODEL.
-  ANTHROPIC_PRECISE_MODEL: z.string().default('claude-opus-5'),
+  ANTHROPIC_PRECISE_MODEL: z.string().default('claude-opus-5-5'),
   // Speech-to-text for voice messages. Optional: without a key, voice notes are
   // ignored (we never transcribe). OpenAI's audio API is called over plain HTTP,
   // so no extra npm dependency is needed.
   OPENAI_API_KEY: z.string().min(1).optional(),
-  OPENAI_TRANSCRIBE_MODEL: z.string().default('whisper-1'),
-  // Priming text sent to the transcription API as `prompt`. Whisper uses it to
+  // Recipe generation is opt-in per forum topic and always uses OpenAI.
+  RECIPE_DRAFT_TOKEN: z.string().min(32).optional(),
+  RECIPE_SITE_URL: z.url({ protocol: /^https$/ }).optional(),
+  RECIPE_MODEL: z.string().min(1).optional(),
+  RECIPE_EFFORT: z.enum(['medium', 'high', 'xhigh']).default('high'),
+  OPENAI_TRANSCRIBE_MODEL: z.string().default('gpt-transcribe'),
+  // Priming text sent to the transcription API as `prompt`. The model uses it to
   // bias spelling/vocabulary — nudging it toward this bot's domain (expenses,
   // amounts, currencies, Russian names) so a spoken «запиши трату 10 тысяч …»
   // comes back cleaner instead of garbled. Set empty to disable.
@@ -102,7 +107,7 @@ const ConfigSchema = z.object({
   // Off by default and needs OPENAI_API_KEY; it never runs on factual/tool
   // answers (expenses, surf, web search, reminders) so accuracy is preserved.
   ENABLE_HUMOR: boolish.default(false),
-  OPENAI_HUMOR_MODEL: z.string().default('gpt-6-sol'),
+  OPENAI_HUMOR_MODEL: z.string().default('gpt-6.2-sol'),
   // GPT-5-family models are REASONING models: left to their defaults they burn
   // time on hidden reasoning tokens before answering, which makes the humorizer /
   // expense-quip pass feel far slower than Claude even though the task is a trivial

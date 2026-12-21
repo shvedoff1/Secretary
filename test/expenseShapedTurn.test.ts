@@ -23,6 +23,11 @@ const runAssistantMock = vi.fn(async () => ({
   humorizable: true,
 }));
 
+// These routing tests use synthetic groups. Keep roster lookup offline too.
+vi.mock('../src/core/registry.js', () => ({
+  getProvider: () => ({ listMembers: async () => [] }),
+}));
+
 vi.mock('../src/llm/assistant.js', () => ({ runAssistant: runAssistantMock }));
 
 const CHAT = -555;

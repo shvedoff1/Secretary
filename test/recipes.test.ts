@@ -9,7 +9,7 @@ import { setChatTrusted, setListenOnly } from '../src/db/repos/chatSettings.repo
 import {
   draftForMessage, enableRecipes, enqueueRecipe, pendingRecipes, recipeTopic,
 } from '../src/db/repos/recipe.repo.js';
-import { recipeSchema } from '../src/recipes/schema.js';
+import { recipeSchema, storedRecipeSchema } from '../src/recipes/schema.js';
 import { runRecipes } from '../src/recipes/worker.js';
 
 vi.hoisted(() => Object.assign(process.env, {
@@ -22,6 +22,7 @@ vi.hoisted(() => Object.assign(process.env, {
 
 const chat = { id: -1001, type: 'supergroup', title: 'Группа', is_forum: true };
 const recipe = {
+  nutrition: { kcal: 560, protein: 12, fat: 2, carbs: 124, assumption: 'Сухой рис' },
   title: 'Ризотто', subtitle: 'С трюфелем', time: '30 минут', baseServings: 2,
   ingredients: [{ key: 'i1', qty: 160, unit: 'г', name: 'риса', note: null, scalable: true }],
   steps: [{ lead: 'Обжарь', body: 'До прозрачности', timer: 60, fact: null, checklist: ['i1'] }],
@@ -191,4 +192,12 @@ it('keeps questions before the first draft and serializes edits to a single dish
   expect(t.writes.map(w => w.revision)).toEqual([110, 111]);
   expect(JSON.parse(t.models[2].input[0].content[0].text).history[0].answer).toBe('Какой трюфель?');
   expect(JSON.parse(t.models[4].input[0].content[0].text).current).toEqual(reviewed.recipe);
+});
+
+it('allows legacy drafts on read and requires complete nutrition on writes', () => {
+  const { nutrition, ...legacy } = recipe;
+  expect(storedRecipeSchema.safeParse(legacy).success).toBe(true);
+  expect(recipeSchema.safeParse(legacy).success).toBe(false);
+  expect(recipeSchema.safeParse({ ...recipe, nutrition: { ...nutrition, fat: -1 } }).success).toBe(false);
+  expect(recipeSchema.safeParse(recipe).success).toBe(true);
 });

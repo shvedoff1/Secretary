@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
-import { type Recipe, recipeSchema } from './schema.js';
+import { type Recipe, storedRecipeSchema } from './schema.js';
 
 export function recipesConfigured(): boolean {
   const cfg = loadConfig();
@@ -30,7 +30,7 @@ export async function currentDraft(id: string) {
   const res = await call(id);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Draft read HTTP ${res.status}`);
-  return z.strictObject({ revision: z.number().int().positive(), recipe: recipeSchema })
+  return z.strictObject({ revision: z.number().int().positive(), recipe: storedRecipeSchema })
     .parse(await res.json());
 }
 

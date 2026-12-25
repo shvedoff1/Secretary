@@ -12,7 +12,7 @@ vi.mock('../src/llm/humorize.js', async () => {
   const actual = await vi.importActual<typeof import('../src/llm/humorize.js')>(
     '../src/llm/humorize.js',
   );
-  return { ...actual, isHumorEnabled: () => true, humorizeWithPreview: humorizeMock };
+  return { ...actual, isHumorEnabled: () => true, humorizeOrOriginal: humorizeMock };
 });
 
 const runAssistantMock = vi.fn(async () => ({
@@ -104,7 +104,7 @@ describe('humour gating by chat preset', () => {
     await reply(assist, -4);
 
     expect(humorizeMock).toHaveBeenCalledOnce();
-    expect(sent[0]).toBe('😂 Готово.');
+    expect(sent).toEqual(['😂 Готово.']);
   });
 
   it('never humorizes a tutor chat, whatever the switch says (structural lock)', async () => {
@@ -118,7 +118,7 @@ describe('humour gating by chat preset', () => {
     expect(humorizeMock).not.toHaveBeenCalled();
   });
 
-  it('still humorizes a secretary chat (the gate is the mode, not the feature)', async () => {
+  it('sends only the humorized reply without a preview DM in secretary mode', async () => {
     const assist = await load();
     const settings = await import('../src/db/repos/chatSettings.repo.js');
     settings.setChatMode(-2, 'secretary');
@@ -126,7 +126,7 @@ describe('humour gating by chat preset', () => {
     await reply(assist, -2);
 
     expect(humorizeMock).toHaveBeenCalledOnce();
-    expect(sent[0]).toBe('😂 Готово.');
+    expect(sent).toEqual(['😂 Готово.']);
   });
 });
 

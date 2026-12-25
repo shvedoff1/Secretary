@@ -35,36 +35,22 @@ Anthropic SDK. Splid behind a pluggable provider interface.
   `flows/lexicon.ts` drives passive "lexicon learning": every incoming message is buffered
   (`chat_lexicon_sample`), and in batches (N messages or once a day, whichever first) a
   cheap model (`src/llm/lexicon.ts`, Haiku) extracts the chat's slang/distorted words into
-  `chat_lexicon`. The learned slang is applied by the OpenAI **tone passes** (NOT Claude —
-  Claude sees clean history/context, since slang is a voice concern, not a factual one).
-  There are TWO of them and they never both run on one reply: the **humorizer**
-  (`buildHumorSystemPrompt`) carries the lexicon on plain-chat replies it rewrites, and
-  the **slang pass** (`src/llm/slang.ts`) covers everything the humorizer is banned from —
-  tool/factual answers, money answers, chats with humour switched off. The slang pass is
-  vocabulary-only (no jokes, no re-ordering, structure preserved) and its output is
-  checked by `factsPreserved` — every number/URL/@handle must survive character-for-character
-  or the rewrite is thrown away and the original ships, which is what makes it safe on
-  exact answers (dota cards, surf forecasts, digests). Slang has its OWN switch,
-  independent of `/humor`: global `ENABLE_SLANG` (default on, needs an OpenAI key) plus
-  per-chat `/slang [<chatId>] on|off` → `chat_settings.slang_disabled` (migration 022,
-  admin-only, default on). Off = neither pass speaks the chat's lingo (learning keeps
-  running); it's read through ONE helper, `lexicon.repo.ts` `getVoiceLexicon`, which every
-  call site (live reply, scheduler, spending digest) uses so the switch can't be honoured
-  in one place and forgotten in another. Tutor chats never get slang. The gate is a pure
-  `classifySlangDecision` (humorized → already-toned → disabled → no-lexicon → sent),
-  logged per reply as `slang gate` next to the `humorizer gate` line. Text whose producer
-  already ran a tone pass (the spending digest) is marked `toned: true` on
-  `AssistantResult` so it isn't rewritten twice. `/humor <chatId> on|off`
-  (`chat_settings.humor_disabled`, migration 018) still gates the JOKES — the live
-  tone-pass, humour tasks (trumps `scheduled_task.humor`), the spending-digest rewrite and
-  the expense quip (`prepareQuip` takes the chatId); the /ping lesson is neither pass and
-  is unaffected. Managed per chat with `/slang` (`/slang clear`, `/slang on|off`); admins
-  can inspect/reset/switch another chat from the DM with `/slang <chatId>` /
-  `/slang <chatId> clear` / `/slang <chatId> on|off`,
-  and `/chat <chatId>` shows a chat's slang state + count even for non-Splid chats. The MEANING
-  of a learned word can be corrected by just telling the bot ("поменяй значение у X на Y")
-  — the `edit_lexicon` tool (see `src/llm/`). A background
-  flush in `index.ts` covers chats that went quiet before filling a batch.
+  `chat_lexicon`. Live conversation uses the main model for both substance and style.
+  `flows/assist.ts` reads humour and vocabulary independently and passes `chatVoice`
+  to `runAssistant` only for eligible turns. `src/llm/chatVoice.ts` supplies fixed
+  system guidance and a bounded JSON glossary in the first request's user context.
+  Keep learned text out of the system prompt, persistent history and tool follow-ups.
+  Tutor, silent scans, suspected expenses and attachments get no live voice hints.
+  Ordinary chat replies are sent directly. For tool and money answers the separate
+  vocabulary pass (`src/llm/slang.ts`) checks numbers, URLs and handles with
+  `factsPreserved`. A producer that already handled style sets `toned: true`.
+  The `slang gate` log records the route. `getVoiceLexicon` honours the per-chat
+  `/slang` switch independently of `/humor`. Global switches still apply.
+  The same humour switch also gates scheduled humour, digest jokes and expense quips.
+  Admins can manage slang in DMs via `/slang <chatId>`, `/slang <chatId> clear` and
+  `/slang <chatId> on|off`. The `/chat <chatId>` command reports slang state and count.
+  Use `edit_lexicon` to correct a learned meaning. Background flushing in `index.ts`
+  covers chats that go quiet before filling a batch.
   `flows/chime.ts` drives the spontaneous "chime-in": to keep group chatter going on
   its own without talking over an active thread, it does NOT roll on the message
   itself. Each otherwise-ignored group message (re)arms a silence timer (`armChime`)
@@ -143,31 +129,15 @@ Anthropic SDK. Splid behind a pluggable provider interface.
   in `schema.ts`, system prompt + context block in `prompts.ts`. `edit_lexicon`
   corrects the stored MEANING of a learned slang word (the "поменяй значение у X на Y"
   flow → `lexicon.repo.ts` `setGloss`, exact-then-unique-containment match; never
-  creates a new word). Off for scheduled runs. `humorize.ts` is an
-  optional tone-only post-pass (OpenAI, off by default via `ENABLE_HUMOR`): it rewrites
-  ONLY plain-chat replies (`humorizable` = no tool was used) to be funnier, never factual
-  or tool answers, and falls back to the original text on any failure. It also carries the
-  chat's learned slang (the `lexicon` arg → `buildHumorSystemPrompt`) so the rewrite speaks
-  the group's lingo, and logs the exact slang it appended at INFO (`humorizer slang → openai`)
-  so what reached OpenAI is visible in the diagnose dump. OpenAI is reached
-  by plain `fetch` (no SDK), mirroring `transcribe.ts`. `slang.ts` is its sibling for
-  every reply the humorizer skips (see the slang notes under `src/bot/`): same transport
-  and knobs (`OPENAI_HUMOR_MODEL`, reasoning effort, timeout), but a vocabulary-only
-  prompt plus the deterministic `factsPreserved` guard, so it can run on exact answers.
-  Both live and scheduled replies run humorizer-then-slang as an either/or.
+  creates a new word). Off for scheduled runs. Separate OpenAI tone rewrites in
+  `humorize.ts` still serve opt-in scheduled tasks and spending digests. The live
+  dialogue path never sends a finished reply for a second humour rewrite.
   ADULT CONTENT: chats are adults' groups, so `SYSTEM_PROMPT` has an «Adult humour
   and folklore» section (crude jokes/мат/dirty anecdotes are told, not refused;
   hard limits: minors, harassing a real person, real harm) — the tutor prompt is
-  separate and never gets it. Both tone passes carry `HUMOR_ADULT_CONTENT_NOTE`
-  and are guarded by `rewriteRefused` (`src/llm/refusal.ts`): a rewrite that reads
-  as a refusal when the original didn't is discarded and the original ships. Timer tasks opt into this pass
-  per-task: `schedule_task` takes a `humor` flag (stored on `scheduled_task.humor`,
-  toggled later with `/taskhumor <id> on|off`), and the scheduler humorizes a firing
-  task's plain-chat output only when that flag is set (still subject to the same
-  `humorizable` + `ENABLE_HUMOR` gating), DMing the admin the pre-OpenAI "before" via
-  `humorizeWithPreview` just like the live flow — passing the chat's lexicon to that call
-  so its voice matches the chat. Recent chatter is still injected into a humour task's
-  Claude context (see `scheduler.ts`); plain/factual tasks stay context-clean.
+  separate and never gets it. Separate rewrites are guarded by `rewriteRefused`
+  (`src/llm/refusal.ts`). Scheduled tasks opt into humour with `schedule_task.humor`
+  or `/taskhumor <id> on|off`, subject to chat and global switches. See `scheduler.ts`.
 - Chat RULES (`chat_rule`, migration 023, `chatRule.repo.ts`) — standing behaviour
   instructions in the user's own words («все голосовые очищай от слов-паразитов и
   скидывай расшифровку», «отвечай короче»). They are NOT memory: memory is what the

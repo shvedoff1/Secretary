@@ -52,11 +52,10 @@ added without touching the core.
   Toggle with `ENABLE_EXPENSE_QUIP` or disable jokes for the chat with `/humor`.
 - **Lexicon learning**: the bot quietly reads every message and, in batches, learns the
   slang and distorted word-forms the chat uses (e.g. «тип» for «типа», «братик») via a
-  cheap model, then picks up that lingo in its own replies — in ALL of them, including the
-  exact ones (dota cards, forecasts, spending digests): the humorizer carries the slang
-  when it rewrites a plain reply, and a separate vocabulary-only slang pass covers the
-  rest, swapping words while every number, link and @username is checked to have survived
-  unchanged. View/reset per chat with `/slang` (`/slang clear`); switch the voice on or
+  cheap model. In ordinary conversation the main model receives the chat's vocabulary
+  and humour settings in the first request. No second request rewrites that reply.
+  Tool results and money answers still use a separate vocabulary pass that discards
+  rewrites if any number, link or @username changes. View/reset per chat with `/slang` (`/slang clear`); switch the voice on or
   off with `/slang on|off` (admin), independently of `/humor`.
   In a DM, an admin of both chats can seed a new chat with
   `/slang <destinationId> copy <sourceId> <N>`. For example, `/slang -222 copy -111 10`
@@ -225,7 +224,7 @@ The SQLite database lives in `./data` (mounted as a volume).
 | `ENABLE_LOCAL_WHISPER` | no (deploy) | — | GitHub Variable: `true` starts the `whisper` compose service (faster-whisper on CPU, ~1–1.5 GB RAM for `small`) and points the backup at it |
 | `OPENAI_TRANSCRIBE_MODEL` | no | `gpt-transcribe` | Transcription model |
 | `OPENAI_BASE_URL` | no | `https://api.openai.com/v1` | Override for an OpenAI-compatible endpoint |
-| `ENABLE_HUMOR` | no | `false` | Rewrite the **tone** of plain-chat replies via a cheap OpenAI model (facts preserved; factual/tool answers untouched). Needs `OPENAI_API_KEY` |
+| `ENABLE_HUMOR` | no | `false` | Add humour directly in ordinary dialogue. Also enables optional rewrites for scheduled tasks and spending digests. Needs `OPENAI_API_KEY` |
 | `OPENAI_HUMOR_MODEL` | no | `gpt-6.2-sol` | Model used for the humorizer pass (and the expense quip). Set to a cheaper model (e.g. `gpt-5-mini`) to cut cost |
 | `OPENAI_REASONING_EFFORT` | no | `low` | Reasoning effort sent to the humorizer/quip model. gpt-5-family models reason before answering by default (the reason the pass felt far slower than Claude); `low` keeps it quick while still doing a real rewrite (`minimal` came out lazy — near-verbatim). Use `none` to omit the field for non-reasoning models (e.g. gpt-4o-mini). One of `none\|minimal\|low\|medium\|high` |
 | `OPENAI_HUMOR_TIMEOUT_MS` | no | `20000` | Hard cap (ms) on a single humorizer/quip OpenAI call; on timeout the humorizer falls back to the original text and the quip is skipped |
@@ -286,7 +285,7 @@ The SQLite database lives in `./data` (mounted as a volume).
 | `FLIGHT_WATCH_EXPIRES_HOURS` | no | `48` | Lifetime of an undated flight watch (a dated one lives until its date + 2 days) |
 | `FLIGHT_DELAY_NOTIFY_MINUTES` | no | `10` | Departure/arrival moves smaller than this are jitter, not a notification (small moves accumulate until they cross it) |
 | `ENABLE_FOOD` | no | `true` | Calorie diary: the `log_food` / `food_report` tools (meals by voice/photo/words, estimated kcal + БЖУ, daily goal, stats) and `/food` |
-| `ENABLE_SLANG` | no | `true` | Speak the chat's learned slang in **every** reply — including the exact/tool answers the humorizer never touches (a vocabulary-only rewrite, discarded if any number/link/@handle changed). Independent of `ENABLE_HUMOR`; needs `OPENAI_API_KEY`, reuses `OPENAI_HUMOR_MODEL`. Per chat: `/slang on\|off` |
+| `ENABLE_SLANG` | no | `true` | Use chat vocabulary in live dialogue and a guarded vocabulary pass for tool and money answers. Independent of `ENABLE_HUMOR`. Needs `OPENAI_API_KEY`. Per chat: `/slang on\|off` |
 
 ## In-chat setup
 

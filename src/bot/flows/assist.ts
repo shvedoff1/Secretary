@@ -19,7 +19,7 @@ import { buildDraft } from '../../core/expenseService.js';
 import type { Member, ExpenseDraft } from '../../core/types.js';
 import { runAssistant, type AssistantResult } from '../../llm/assistant.js';
 import {
-  humorizeWithPreview,
+  humorizeOrOriginal,
   isHumorEnabled,
   classifyHumorDecision,
   humorPersonaForMode,
@@ -1315,8 +1315,6 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
   // answers are excluded by `humorizable` (the model already chose a tool), and
   // money is judged from the user's message + receipt photos. We don't re-scan
   // the bot's own prose — it riffs with stray numbers and would muzzle its jokes.
-  // When the humorizer runs, the pre-OpenAI original is DM'd to the admin so the
-  // before/after can be compared.
   const money = isMoneyContext({
     source: args.source,
     userText: historyText,
@@ -1343,11 +1341,8 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
   // per-chat slang switch, so /slang off empties it for BOTH passes below.
   const lexicon = getVoiceLexicon(chatId, cfg.LEXICON_MAX_TERMS);
   const humorized = safeToHumorize
-    ? await humorizeWithPreview(
+    ? await humorizeOrOriginal(
         result.text,
-        async (original) => {
-          await ctx.api.sendMessage(cfg.ADMIN_TELEGRAM_ID, `🔬 До OpenAI:\n\n${original}`);
-        },
         lexicon,
         // The tone pass must speak the chat's persona: a dota chat gets the
         // schoolkid-sensei rewrite, a custom chat its own described character.

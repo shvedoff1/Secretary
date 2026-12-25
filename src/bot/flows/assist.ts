@@ -18,12 +18,7 @@ import { getProvider } from '../../core/registry.js';
 import { buildDraft } from '../../core/expenseService.js';
 import type { Member, ExpenseDraft } from '../../core/types.js';
 import { runAssistant, type AssistantResult } from '../../llm/assistant.js';
-import {
-  humorizeOrOriginal,
-  isHumorEnabled,
-  classifyHumorDecision,
-  humorPersonaForMode,
-} from '../../llm/humorize.js';
+import { isHumorEnabled } from '../../llm/humorize.js';
 import {
   applySlangOrOriginal,
   classifySlangDecision,
@@ -1040,8 +1035,6 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
       });
 
   const mode = getChatMode(chatId);
-  // The «custom» preset's persona description (null elsewhere): it feeds both the
-  // system prompt and the tone pass, so the chat speaks one character throughout.
   const personaPrompt = mode === 'custom' ? getPersonaPrompt(chatId) : null;
 
   // Episodic context: the conversation journal (what the last few sessions were
@@ -1127,12 +1120,25 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
     ? (args.foodPhotoSource ?? (attachedPhotos.length === 1 ? attachedPhotos[0] : undefined))
     : undefined;
 
+  // Ask the dialogue model for the finished reply. Exclude scans, suspected
+  // expenses and attachments before any learned words can enter the request.
+  const money = args.addressed && isMoneyContext({ source: args.source, userText: historyText, chatId });
+  const chatVoice = args.addressed && mode !== 'tutor' && !memoryFree && !money && !imageCount
+    ? {
+        humor: modeAllowsHumor(mode) && isHumorEnabled() && isChatHumorEnabled(chatId),
+        lexicon: modeAllowsSlang(mode) && isSlangPassEnabled()
+          ? getVoiceLexicon(chatId, cfg.LEXICON_MAX_TERMS)
+          : [],
+      }
+    : undefined;
+
   let result: AssistantResult;
   try {
     result = await runAssistant(
       {
         mode,
         personaPrompt,
+        chatVoice,
         defaultCurrency: chatCfg?.default_currency ?? cfg.DEFAULT_CURRENCY,
         members: expenseRoster(chatId, members),
         memoryChat: memorySel.chat.map((i) => ({ content: i.content })),
@@ -1308,67 +1314,28 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
     return 'silent';
   }
 
-  // For a plain-chat answer (no tool used), optionally run the tone-only
-  // humorizer. It's best-effort: disabled or failed → original text unchanged,
-  // so accuracy and delivery are never at risk. The "is this safe to humorize"
-  // decision is made from the INPUT, never the generated reply: tool/factual
-  // answers are excluded by `humorizable` (the model already chose a tool), and
-  // money is judged from the user's message + receipt photos. We don't re-scan
-  // the bot's own prose — it riffs with stray numbers and would muzzle its jokes.
-  const money = isMoneyContext({
-    source: args.source,
-    userText: historyText,
-    chatId,
-  });
-  const decision = classifyHumorDecision({
-    // The humorizer runs only when it's on globally, allowed by the chat's MODE
-    // (a calm assistant / a tutor never jokes) AND not switched off for THIS chat
-    // (/humor <chatId> off) — a silenced chat gets Claude's text as-is.
-    enabled: isHumorEnabled() && modeAllowsHumor(mode) && isChatHumorEnabled(chatId),
-    humorizable: result.humorizable ?? false,
-    money,
-  });
-  // One line per addressed reply explaining whether it reached OpenAI and why
-  // not — makes "почему не поехало в openai" diagnosable from logs instead of
-  // guessing which gate fired.
-  logger.info(
-    { decision, humorizable: result.humorizable ?? false, money, source: args.source },
-    'humorizer gate',
-  );
-  const safeToHumorize = decision === 'sent';
-  // The chat's learned slang never reaches Claude (it saw clean history/context)
-  // — it is applied here, at the tone pass. `getVoiceLexicon` honours the
-  // per-chat slang switch, so /slang off empties it for BOTH passes below.
-  const lexicon = getVoiceLexicon(chatId, cfg.LEXICON_MAX_TERMS);
-  const humorized = safeToHumorize
-    ? await humorizeOrOriginal(
-        result.text,
-        lexicon,
-        // The tone pass must speak the chat's persona: a dota chat gets the
-        // schoolkid-sensei rewrite, a custom chat its own described character.
-        humorPersonaForMode(mode, personaPrompt),
-      )
-    : result.text;
-
-  // Everything the humorizer is banned from — tool/factual answers, money
-  // answers, chats with the jokes switched off — still gets the chat's WORDS,
-  // just not its jokes: the slang pass swaps vocabulary only and drops the
-  // rewrite if any number/link/@handle moved. So an exact answer speaks the
-  // group's lingo without its facts being at risk. Tutor chats stay clean.
-  const slangDecision = classifySlangDecision({
-    enabled: isSlangPassEnabled() && modeAllowsSlang(mode) && isChatSlangEnabled(chatId),
-    humorized: safeToHumorize,
-    toned: result.toned ?? false,
+  // No second LLM call for plain chat. For exact answers, keep the guarded
+  // vocabulary pass and re-read the glossary in case a tool just edited it.
+  const plainChat = !!chatVoice && !!result.humorizable;
+  const needsSlang = !plainChat && !result.toned && modeAllowsSlang(mode)
+    && isSlangPassEnabled() && isChatSlangEnabled(chatId);
+  const lexicon = needsSlang ? getVoiceLexicon(chatId, cfg.LEXICON_MAX_TERMS) : [];
+  const decision = classifySlangDecision({
+    enabled: needsSlang,
+    humorized: false,
+    toned: plainChat || !!result.toned,
     lexiconSize: lexicon.length,
   });
-  logger.info({ decision: slangDecision, source: args.source }, 'slang gate');
-  const replyText =
-    slangDecision === 'sent' && humorized.trim()
-      ? await applySlangOrOriginal(humorized, lexicon)
-      : humorized;
+  logger.info(
+    { decision, plainChat, humor: plainChat && chatVoice?.humor, money, source: args.source },
+    'slang gate',
+  );
+  const replyText = decision === 'sent' && result.text.trim()
+    ? await applySlangOrOriginal(result.text, lexicon)
+    : result.text;
 
-  // The calorie-diary table rides UNDER the reply, attached after both tone
-  // passes: its figures and layout are rendered by code and must not be touched.
+  // The calorie-diary table rides UNDER the reply, attached after any slang
+  // pass: its figures and layout are rendered by code and must not be touched.
   // History/log keep just the words — the table would bloat the history window,
   // and the next turn's context carries the diary anyway.
   await replyMarkdown(ctx, withFoodCard(replyText, result.card), {
@@ -1385,7 +1352,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
   // history so it can't replay and re-create the reminder on a later message.
   if (result.scheduled) return 'replied';
   // Record this conversational exchange (and only this) for future context.
-  // Store what we actually sent (the humorized text) so history matches the chat.
+  // Store what we actually sent so history matches the chat.
   addTurn({ chatId, role: 'user', tgUserId, senderName: senderName(ctx), content: historyText });
   addTurn({ chatId, role: 'assistant', tgUserId: null, content: storedReply });
   pruneOld(chatId, cfg.CONVERSATION_HISTORY_LIMIT * 2);

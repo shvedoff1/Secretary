@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { Context } from 'grammy';
 
-// The calm preset ships with the jokes OFF: picking it writes humor_disabled into
-// the chat's switches (applyModeDefaults), and the humour pass then honours the
-// switch — so a chat switched to «спокойный» stays deadpan with humour globally
-// enabled, while the admin can still flip /humor back on for that one chat.
+// Live chat combines optional humour and vocabulary on the first request.
+const slangMock = vi.fn(async (text: string) => `сленг: ${text}`);
+vi.mock('../src/llm/slang.js', async () => {
+  const actual = await vi.importActual<typeof import('../src/llm/slang.js')>('../src/llm/slang.js');
+  return { ...actual, isSlangPassEnabled: () => true, applySlangOrOriginal: slangMock };
+});
 
 const humorizeMock = vi.fn(async (text: string) => `😂 ${text}`);
 
@@ -15,7 +17,7 @@ vi.mock('../src/llm/humorize.js', async () => {
   return { ...actual, isHumorEnabled: () => true, humorizeOrOriginal: humorizeMock };
 });
 
-const runAssistantMock = vi.fn(async () => ({
+const runAssistantMock = vi.fn(async (_ctx: import('../src/llm/assistant.js').AssistantContext) => ({
   kind: 'text' as const,
   text: 'Готово.',
   humorizable: true,
@@ -29,7 +31,7 @@ async function load() {
   process.env.ANTHROPIC_API_KEY = 'x';
   process.env.ADMIN_TELEGRAM_ID = '1';
   process.env.DATABASE_PATH = ':memory:';
-  delete process.env.OPENAI_API_KEY; // the slang pass stays out of the way
+  delete process.env.OPENAI_API_KEY;
   vi.resetModules();
   const { migrate } = await import('../src/db/migrate.js');
   migrate();
@@ -71,6 +73,7 @@ async function reply(assist: Awaited<ReturnType<typeof load>>, chatId: number) {
 
 beforeEach(() => {
   humorizeMock.mockClear();
+  slangMock.mockClear();
   runAssistantMock.mockClear();
   sent.length = 0;
 });
@@ -80,6 +83,10 @@ afterEach(async () => {
 });
 
 describe('humour gating by chat preset', () => {
+  afterEach(() => {
+    expect(humorizeMock).not.toHaveBeenCalled();
+  });
+
   it('never humorizes a reply in a chat set up as the calm assistant', async () => {
     const assist = await load();
     const settings = await import('../src/db/repos/chatSettings.repo.js');
@@ -89,7 +96,7 @@ describe('humour gating by chat preset', () => {
 
     await reply(assist, -1);
 
-    expect(humorizeMock).not.toHaveBeenCalled();
+    expect(runAssistantMock.mock.calls[0]![0].chatVoice?.humor).toBe(false);
     expect(sent[0]).toBe('Готово.');
   });
 
@@ -103,8 +110,8 @@ describe('humour gating by chat preset', () => {
 
     await reply(assist, -4);
 
-    expect(humorizeMock).toHaveBeenCalledOnce();
-    expect(sent).toEqual(['😂 Готово.']);
+    expect(runAssistantMock.mock.calls[0]![0].chatVoice?.humor).toBe(true);
+    expect(sent).toEqual(['Готово.']);
   });
 
   it('never humorizes a tutor chat, whatever the switch says (structural lock)', async () => {
@@ -115,18 +122,71 @@ describe('humour gating by chat preset', () => {
 
     await reply(assist, -5);
 
-    expect(humorizeMock).not.toHaveBeenCalled();
+    expect(runAssistantMock.mock.calls[0]![0].chatVoice).toBeUndefined();
+    expect(slangMock).not.toHaveBeenCalled();
   });
 
-  it('sends only the humorized reply without a preview DM in secretary mode', async () => {
+  it.each(['secretary', 'dota', 'funny', 'assistant', 'custom'] as const)(
+    'sends a single finished %s reply with both switches on and no preview DM',
+    async (mode) => {
+      const assist = await load();
+      const settings = await import('../src/db/repos/chatSettings.repo.js');
+      const { recordTerms } = await import('../src/db/repos/lexicon.repo.js');
+      settings.setChatMode(-2, mode);
+      settings.setChatHumorEnabled(-2, true);
+      settings.setChatSlangEnabled(-2, true);
+      if (mode === 'custom') settings.setPersonaPrompt(-2, 'ты лыжник');
+      const words = [{ term: 'вельветик', gloss: 'свежая трасса' }];
+      recordTerms(-2, words);
+      recordTerms(-1, [{ term: 'чужое', gloss: 'другой чат' }]);
+
+      await reply(assist, -2);
+
+      expect(runAssistantMock).toHaveBeenCalledOnce();
+      const request = runAssistantMock.mock.calls[0]![0];
+      expect(request.chatVoice).toEqual({ humor: true, lexicon: words });
+      if (mode === 'custom') expect(request.personaPrompt).toBe('ты лыжник');
+      expect(slangMock).not.toHaveBeenCalled();
+      expect(sent).toEqual(['Готово.']);
+    },
+  );
+
+  it('keeps vocabulary independent of humour and respects /slang off', async () => {
     const assist = await load();
     const settings = await import('../src/db/repos/chatSettings.repo.js');
-    settings.setChatMode(-2, 'secretary');
+    const { recordTerms } = await import('../src/db/repos/lexicon.repo.js');
+    settings.setChatMode(-7, 'custom');
+    settings.setChatHumorEnabled(-7, false);
+    settings.setChatSlangEnabled(-7, true);
+    const words = [{ term: 'катка', gloss: 'игра' }];
+    recordTerms(-7, words);
+    await reply(assist, -7);
+    expect(runAssistantMock.mock.calls[0]![0].chatVoice).toEqual({ humor: false, lexicon: words });
 
-    await reply(assist, -2);
+    settings.setChatHumorEnabled(-7, true);
+    settings.setChatSlangEnabled(-7, false);
+    await reply(assist, -7);
+    expect(runAssistantMock.mock.calls[1]![0].chatVoice).toEqual({ humor: true, lexicon: [] });
+    expect(slangMock).not.toHaveBeenCalled();
+  });
 
-    expect(humorizeMock).toHaveBeenCalledOnce();
-    expect(sent).toEqual(['😂 Готово.']);
+  it('uses the guarded slang pass for tool results and money, keeping money requests clean', async () => {
+    const assist = await load();
+    const settings = await import('../src/db/repos/chatSettings.repo.js');
+    const { recordTerms } = await import('../src/db/repos/lexicon.repo.js');
+    settings.setChatMode(-8, 'secretary');
+    settings.setChatSlangEnabled(-8, true);
+    recordTerms(-8, [{ term: 'катка', gloss: 'игра' }]);
+
+    runAssistantMock.mockResolvedValueOnce({ kind: 'text', text: 'Игра в 8', humorizable: false });
+    await reply(assist, -8);
+    await assist.runAndRespond(ctx(-8), {
+      addressed: true, source: 'text', historyText: 'такси 500 на всех', userContent: 'такси 500 на всех',
+    });
+
+    expect(runAssistantMock.mock.calls[1]![0].chatVoice).toBeUndefined();
+    expect(slangMock).toHaveBeenCalledTimes(2);
+    expect(sent).toEqual(['сленг: Игра в 8', 'сленг: Готово.']);
   });
 });
 

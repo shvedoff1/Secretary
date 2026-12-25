@@ -124,6 +124,49 @@ describe('system prompt per mode', () => {
   });
 });
 
+describe('live voice in dialogue requests', () => {
+  const chatVoice = { humor: true, lexicon: [{ term: 'вельветик', gloss: 'утренний склон' }] };
+
+  it('keeps vocabulary out of the system prompt and sends one model request', async () => {
+    const { runAssistant } = await import('../src/llm/assistant.js');
+    responses = [textResponse('Уже на горе')];
+    await runAssistant(ctxFor({ mode: 'custom', personaPrompt: 'ты лыжник', chatVoice }), handlers);
+
+    expect(createMock).toHaveBeenCalledOnce();
+    const sent = lastCall();
+    expect(sent.system[0]!.text).toContain('ты лыжник');
+    expect(sent.system[0]!.text).toContain('Extra humour is on');
+    expect(sent.system[0]!.text).not.toContain('вельветик');
+    expect(sent.messages[0]!.content[0]!.text).toContain('вельветик');
+    expect(sent.messages[0]!.content.at(-1)!.text).toBe('Tester: привет');
+  });
+
+  it('does not repeat live voice hints in a tool follow-up', async () => {
+    const { runAssistant } = await import('../src/llm/assistant.js');
+    responses = [
+      toolResponse('set_rule', { action: 'add', text: 'короче' }),
+      textResponse('Готово'),
+    ];
+    await runAssistant(ctxFor({ mode: 'assistant', chatVoice }), handlers);
+
+    expect(createMock).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(createMock.mock.calls[0])).toContain('вельветик');
+    expect(JSON.stringify(lastCall())).not.toContain('вельветик');
+    expect(lastCall().system[0]!.text).not.toContain('Extra humour is on');
+    expect(setRuleMock).toHaveBeenCalledWith({ action: 'add', text: 'короче' });
+  });
+
+  it.each([{ mode: 'tutor' }, { memoryFree: true }, { expenseOnly: true, splidConnected: true }])(
+    'keeps the glossary out of protected contexts %o', async (options) => {
+      const { runAssistant } = await import('../src/llm/assistant.js');
+      responses = [textResponse('Ок')];
+      await runAssistant(ctxFor({ ...options, chatVoice }), handlers);
+      expect(JSON.stringify(lastCall())).not.toContain('вельветик');
+      expect(lastCall().system[0]!.text).not.toContain('Extra humour is on');
+    },
+  );
+});
+
 describe('chat rules reaching the model', () => {
   it('puts the chat rules into the context block of the turn', async () => {
     responses = [textResponse('Ок.')];

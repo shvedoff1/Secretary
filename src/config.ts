@@ -102,10 +102,8 @@ const ConfigSchema = z.object({
   TRANSCRIBE_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
   // The local CPU model is slower than the cloud API — give it room.
   TRANSCRIBE_FALLBACK_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
-  // Optional "humorizer" pass: after Anthropic produces an accurate answer, a
-  // cheap OpenAI model rewrites the TONE of plain-chat replies to be funnier.
-  // Off by default and needs OPENAI_API_KEY; it never runs on factual/tool
-  // answers (expenses, surf, web search, reminders) so accuracy is preserved.
+  // Live chat asks the dialogue model for humour directly. Scheduled tasks and
+  // spending reports retain a separate OpenAI rewrite. Requires OPENAI_API_KEY.
   ENABLE_HUMOR: boolish.default(false),
   OPENAI_HUMOR_MODEL: z.string().default('gpt-6.2-sol'),
   // GPT-5-family models are REASONING models: left to their defaults they burn
@@ -205,12 +203,8 @@ const ConfigSchema = z.object({
   LEARN_FROM_FORWARDS: boolish.default(false),
   // How many learned terms to feed back into the assistant context.
   LEXICON_MAX_TERMS: z.coerce.number().int().positive().default(40),
-  // Slang pass: apply the chat's learned lexicon to replies the HUMORIZER never
-  // touches (tool/factual answers, money answers, chats with humour switched
-  // off). It's a vocabulary-only rewrite — no jokes — guarded by a
-  // fact-preservation check, so exact answers keep their numbers/links. Needs
-  // OPENAI_API_KEY; reuses OPENAI_HUMOR_MODEL and its reasoning/timeout knobs.
-  // On by default, per-chat switch via `/slang [<chatId>] on|off`.
+  // Supply chat vocabulary directly for live conversation. Exact replies use
+  // a guarded vocabulary-only rewrite. Per chat: /slang [<chatId>] on|off.
   ENABLE_SLANG: boolish.default(true),
   // Weighted memory: passively extract durable, salient facts from the chat (split
   // into shared chat facts and per-person facts), decay them over time, reinforce

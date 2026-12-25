@@ -89,6 +89,7 @@ import {
   type LogFoodInput,
   type FoodReportInput,
 } from './schema.js';
+import { buildChatVoice, type ChatVoice } from './chatVoice.js';
 import type { Turn } from '../db/repos/conversation.repo.js';
 import { flightFeedConfigured } from '../flight/feed.js';
 import type { FoodToolResult } from '../food/handler.js';
@@ -109,6 +110,8 @@ export interface AssistantContext {
   mode?: ChatMode;
   /** The admin's own persona description for the «custom» preset (chat_settings.persona_prompt). */
   personaPrompt?: string | null;
+  /** Only the live dialogue flow supplies this. Tool follow-ups use clean context. */
+  chatVoice?: ChatVoice;
   defaultCurrency: string;
   members: { name: string; initials?: string; aliases?: string[] }[];
   senderName: string;
@@ -553,6 +556,16 @@ export async function runAssistant(
     currentContent.push({ type: 'text', text: `${ctx.senderName}:` });
     currentContent.push(...ctx.userContent);
   }
+  // Keep the canonical conversation clean. The first request alone gets the
+  // optional glossary; tool continuations, retries and stored turns never get it.
+  const system = systemPromptFor(ctx.mode ?? 'secretary', ctx.personaPrompt);
+  const voice = buildChatVoice(tutor || memoryFree ? undefined : ctx.chatVoice);
+  const firstMessages: Anthropic.MessageParam[] | undefined = voice.vocabulary
+    ? [...messages, {
+        role: 'user',
+        content: [{ type: 'text', text: contextBlock + '\n\n' + voice.vocabulary }, ...currentContent.slice(1)],
+      }]
+    : undefined;
   messages.push({ role: 'user', content: currentContent });
 
   for (let i = 0; i < iterationLimit; i++) {
@@ -577,16 +590,13 @@ export async function runAssistant(
       system: [
         {
           type: 'text',
-          // The preset picks the prompt: same context block, same tools, same
-          // thinking/token budget — only the system prompt (and hence its own
-          // cache prefix) differs. A custom persona is static per chat, so a
-          // custom chat still forms a stable cache prefix of its own.
-          text: systemPromptFor(ctx.mode ?? 'secretary', ctx.personaPrompt),
+          // The suffix varies only with the chat's style switches, never its glossary.
+          text: i === 0 ? system + voice.suffix : system,
           cache_control: { type: 'ephemeral' },
         },
       ],
       tools,
-      messages,
+      messages: i === 0 && firstMessages ? firstMessages : messages,
     });
 
     // INFO, not debug: with thinking on, per-turn spend is the number to watch

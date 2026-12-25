@@ -222,7 +222,7 @@ export function renderSetupCard(chatId: number): string {
   const lines = [
     `⚙️ Поведение чата <code>${chatId}</code> — пресет ${escapeHtml(spec.label)} задал стартовые настройки, каждую можно крутить отдельно:`,
     '',
-    `😜 <b>Юморайзер</b> — ${on(isChatHumorEnabled(chatId))}. Отдельный проход, который переписывает обычные ответы смешнее и живее. Точные ответы (суммы, прогнозы, поиск) не трогает никогда.`,
+    `😜 <b>Юморайзер</b> — ${on(isChatHumorEnabled(chatId))}. В обычном разговоре бот сразу отвечает с юмором в стиле чата. Для сумм, прогнозов и поиска дополнительные шутки выключены.`,
     `    ${cmd(`/humor ${chatId} on`)} · ${cmd(`/humor ${chatId} off`)}`,
     `🗣 <b>Сленг</b> — ${on(isChatSlangEnabled(chatId))}. Бот тихо выучивает словечки чата и вплетает их в ответы (только словарь — числа, ссылки и факты неприкосновенны). Список выученного: ${cmd(`/slang ${chatId}`)}.`,
     `    ${cmd(`/slang ${chatId} on`)} · ${cmd(`/slang ${chatId} off`)}`,

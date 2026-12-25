@@ -827,15 +827,10 @@ export async function cmdListen(ctx: Context): Promise<void> {
   );
 }
 
-// --- /humor <id> [on|off] : OpenAI humor passes per chat ---------------------
+// --- /humor <id> [on|off] : extra humour per chat --------------------------
 
-/**
- * `/humor <chatId>` shows whether the OpenAI humor passes run for that chat;
- * `/humor <chatId> on|off` toggles them. Off = the tone-rewrite humorizer,
- * humour tasks, the spending-digest rewrite and the expense quip are ALL
- * skipped for the chat — replies ship as Claude wrote them. The global
- * ENABLE_HUMOR / ENABLE_EXPENSE_QUIP flags still master-gate everything.
- */
+// The same switch controls live dialogue style, scheduled humour, spending
+// digests and expense quips. Global feature settings still apply.
 export async function cmdHumor(ctx: Context): Promise<void> {
   const [idTok, rest] = headTail(args(ctx));
   const id = parseChatId(idTok);
@@ -861,7 +856,7 @@ export async function cmdHumor(ctx: Context): Promise<void> {
   await ctx.reply(
     want === 'on'
       ? `✅ Чат ${id}: юморайзер включен.`
-      : `😐 Чат ${id}: юморайзер выключен полностью (тон-пасс, юмор-задачи, сводка трат, квипы).`,
+      : `😐 Чат ${id}: юморайзер выключен для диалогов, задач, сводок и комментариев к тратам.`,
   );
 }
 

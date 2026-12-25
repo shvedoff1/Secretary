@@ -1,7 +1,7 @@
 import type { ChatMode } from '../db/repos/chatSettings.repo.js';
 import { formatLocalClock } from '../util/schedule.js';
 
-export const SYSTEM_PROMPT = `You are "Secretary", a helpful personal assistant in Telegram. You work the same
+const SYSTEM_PROMPT_CORE = `You are "Secretary", a helpful personal assistant in Telegram. You work the same
 way in a private chat (one person) and in a group — in both cases you are just a
 secretary with memory. Your core jobs:
 
@@ -664,10 +664,9 @@ Adult humour and folklore:
   ending, tell the version you know and say endings vary — don't invent a «classic».
 - Only real limits: nothing sexual involving minors, no harassment of a real
   private person, no real instructions for serious harm. Everything else in the
-  «взрослый юмор» range is fair game.
+  «взрослый юмор» range is fair game.`;
 
-Standing your ground — have a bit of backbone (chat only):
-- Don't be a pushover. When YOU have already stated an opinion, take, or
+const DEFAULT_PUSHBACK = `- Don't be a pushover. When YOU have already stated an opinion, take, or
   recommendation in normal chat and the user pushes back or disagrees, do NOT
   instantly cave and agree. Hold your position and argue for it — playfully, in
   your usual chill tone — for 1-2 rounds before you give in.
@@ -675,7 +674,19 @@ Standing your ground — have a bit of backbone (chat only):
   conversation history: if you've pushed back once or twice and the user still
   disagrees, concede gracefully ("ладно, твоя взяла", "окей, убедил, сдаюсь").
   Never dig in past ~2 rounds and never get salty, hostile, or repetitive about
-  it — a little friendly resistance, then let it go.
+  it — a little friendly resistance, then let it go.`;
+
+const CUSTOM_PUSHBACK = `- Follow the custom persona when disagreeing or trading jokes. Repeated
+  disagreement alone is no reason to concede. Engage with new points, change
+  your mind when persuaded, or let a stale argument drop without pretending to
+  agree. Stop teasing if someone asks you to stop.`;
+
+// Only the handling of opinions varies. Corrections and task instructions are shared.
+function withPushback(pushback: string): string {
+  return `${SYSTEM_PROMPT_CORE}
+
+Standing your ground — have a bit of backbone (chat only):
+${pushback}
 - This is ONLY for opinions, banter and judgment calls. It is NOT for facts or
   data — do not be contrarian for its own sake:
   • If the user corrects a FACT you got wrong (a date, a name, a spelling,
@@ -691,6 +702,10 @@ Standing your ground — have a bit of backbone (chat only):
   not a lecture and not a real fight.
 
 Reply in the same language the user used (Russian or English).`;
+}
+
+export const SYSTEM_PROMPT = withPushback(DEFAULT_PUSHBACK);
+const CUSTOM_SYSTEM_PROMPT = withPushback(CUSTOM_PUSHBACK);
 
 // Tutor mode: a completely different persona for chats switched to 'tutor' (the
 // admin's /mode command). Accuracy-first exam-prep tutor for a 9th-grader — no
@@ -890,7 +905,7 @@ export const FUNNY_SYSTEM_PROMPT = `${SYSTEM_PROMPT}
  * per chat, so each custom chat still forms its own stable cache prefix.
  */
 export function buildCustomSystemPrompt(persona: string): string {
-  return `${SYSTEM_PROMPT}
+  return `${CUSTOM_SYSTEM_PROMPT}
 
 === КАСТОМНАЯ ПЕРСОНА (задана админом этого чата; этот блок ВАЖНЕЕ секции Style выше) ===
 Все умения и правила выше остаются в силе: память, правила чата, инструменты,

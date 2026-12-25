@@ -135,10 +135,26 @@ describe('system prompt selection', () => {
     expect(p.FUNNY_SYSTEM_PROMPT).toContain('НЕ используешь');
   });
 
+  it('lets the custom persona handle banter without a forced concession', async () => {
+    const { systemPromptFor } = await import('../src/llm/prompts.js');
+    const custom = systemPromptFor('custom', 'ты пират');
+
+    expect(custom).toContain('Follow the custom persona');
+    expect(custom).not.toMatch(/1-2 rounds|concede gracefully|твоя взяла/i);
+    expect(custom).toContain('corrects a FACT');
+    expect(custom).toContain('NEVER argue about task data');
+
+    for (const mode of ['secretary', 'dota', 'assistant', 'funny'] as const) {
+      expect(systemPromptFor(mode)).toContain('concede gracefully');
+    }
+  });
+
   it('frames the custom persona as a tone-only override on top of the base rules', async () => {
     const p = await import('../src/llm/prompts.js');
     const built = p.buildCustomSystemPrompt('ты дворецкий-аристократ, вежлив до занудства');
-    expect(built.startsWith(p.SYSTEM_PROMPT)).toBe(true);
+    expect(built).toContain('schedule_task');
+    expect(built).toContain('record_expense');
+    expect(built).toContain('recall_memory');
     expect(built).toContain('ты дворецкий-аристократ, вежлив до занудства');
     // The framing that keeps an admin description from overriding behaviour rules.
     expect(built).toContain('персона меняет тон, не факты и не правила');

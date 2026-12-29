@@ -22,7 +22,10 @@ function survey(recipe: CatalogEntry, poll?: Poll) {
     `🍴 Оцениваем «${recipe.title}»`, recipeLink(recipe.slug), '',
     ...criteria.map(([, label], i) => `${i + 1}. ${label}`),
     '',
-    'Нажми «Оценить», чтобы заполнить свою анкету. На сайт уйдут только итоги без имён.',
+    'Нажми «Оценить», чтобы заполнить свою анкету.',
+    recipe.slug.startsWith('draft-')
+      ? 'После опроса все увидят в рейтинге название, пометку «Черновик» и оценки без имён. Ссылки и текста рецепта там не будет.'
+      : 'На сайт уйдут только итоги без имён.',
     `Готовых анкет — ${ready}. Заполняют — ${total - ready}.`,
     'После первой анкеты автор опроса или администратор может завершить голосование.',
   ].join('\n');
@@ -122,7 +125,6 @@ async function surveyButton(ctx: Context, poll: Poll, data: string) {
     }
     const synced = await syncRating(poll);
     if (!synced) lines.push('', 'Сайт пока недоступен. Повторю отправку автоматически.');
-    if (poll.slug.startsWith('draft-')) lines.push('', 'Оценки будут видны в рейтинге после публикации рецепта.');
     lines.push('', recipeLink('rating'));
   }
   const text = lines.join('\n');

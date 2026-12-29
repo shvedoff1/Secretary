@@ -38,7 +38,7 @@ async function fromCatalog(ctx: Context, thread: number, query = '', page = 0) {
     if (selected) return startRecipePoll(ctx, thread, selected);
   }
   if (!recipes.length) {
-    await ctx.reply('На сайте пока нет рецептов.');
+    await ctx.reply('В каталоге пока нет опубликованных рецептов.');
     return;
   }
   page = Math.min(page, Math.ceil(recipes.length / pageSize) - 1);
@@ -50,7 +50,7 @@ async function fromCatalog(ctx: Context, thread: number, query = '', page = 0) {
   if (page) keyboard.text('← Назад', `rc:page:${page - 1}`);
   if (start + pageSize < recipes.length) keyboard.text('Дальше →', `rc:page:${page + 1}`);
   const text = (query ? 'Не смог однозначно определить блюдо. ' : '') +
-    'Выбери рецепт с сайта для голосования. Можно также написать /recipes rate и ссылку.';
+    'Выбери рецепт из каталога или укажи ссылку после /recipes rate. Чтобы оценить черновик, ответь на него командой /recipes rate.';
   if (ctx.callbackQuery?.data?.startsWith('rc:page:')) {
     await ctx.editMessageText(text, { reply_markup: keyboard });
   } else {
@@ -79,7 +79,7 @@ async function fromDraft(ctx: Context, thread: number, message: number, publish:
   }
   await ctx.reply([
     `Опубликовать «${draft.recipe.title}»?`, draftLink(id), '',
-    'Проверь рецепт по ссылке. Он появится в основном разделе сайта вместе с оценками. После публикации правки через черновик закроются.',
+    'Проверь рецепт по ссылке. Он появится в основном разделе сайта. Оценки сохранятся, а правки через черновик закроются.',
   ].join('\n'), {
     ...noPreview,
     reply_markup: new InlineKeyboard()

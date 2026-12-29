@@ -76,7 +76,8 @@ const ConfigSchema = z.object({
   // ignored (we never transcribe). OpenAI's audio API is called over plain HTTP,
   // so no extra npm dependency is needed.
   OPENAI_API_KEY: z.string().min(1).optional(),
-  // Recipe generation is opt-in per forum topic and always uses OpenAI.
+  // Recipe generation is opt-in per forum topic. OpenAI is primary, with
+  // the configured bot provider as backup when OpenAI reports exhausted quota.
   RECIPE_DRAFT_TOKEN: z.string().min(32).optional(),
   RECIPE_SITE_URL: z.url({ protocol: /^https$/ }).optional(),
   RECIPE_MODEL: z.string().min(1).optional(),

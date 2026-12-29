@@ -6,10 +6,13 @@ import { closeDb } from '../src/db/client.js';
 import { migrate } from '../src/db/migrate.js';
 import { ensureAdmin } from '../src/db/repos/users.repo.js';
 import { setChatTrusted, setListenOnly } from '../src/db/repos/chatSettings.repo.js';
+import { readLog } from '../src/db/repos/chatLog.repo.js';
 import {
   draftForMessage, enableRecipes, enqueueRecipe, pendingRecipes, recipeTopic,
 } from '../src/db/repos/recipe.repo.js';
 import { recipeSchema, storedRecipeSchema } from '../src/recipes/schema.js';
+import * as chef from '../src/recipes/chef.js';
+import * as site from '../src/recipes/site.js';
 import { runRecipes } from '../src/recipes/worker.js';
 import { retryRatings } from '../src/recipes/ratings.js';
 import { openPoll, pendingPolls, reviewForUser } from '../src/db/repos/recipeRating.repo.js';
@@ -97,12 +100,13 @@ function setup() {
     return drafts.has(id) ? Response.json(drafts.get(id)) : new Response(null, { status: 404 });
   }));
 
-  async function send(text: string, reply = 31, thread = 31, user = 1, id = ++seq) {
+  async function send(text: string, reply = 31, thread = 31, user = 1, id = ++seq, extra = {}) {
     await bot.handleUpdate({ update_id: id, message: {
       chat, text, message_id: id, date: 1, from: { id: user, first_name: 'Участник', is_bot: false },
       is_topic_message: true, message_thread_id: thread,
       reply_to_message: { chat, date: 1, message_id: reply },
       entities: text.startsWith('/') ? [{ type: 'bot_command', offset: 0, length: 8 }] : [],
+      ...extra,
     } } as Update);
     return id;
   }
@@ -138,6 +142,7 @@ beforeEach(() => {
   setChatTrusted(chat.id, true);
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   closeDb();
 });
@@ -153,6 +158,7 @@ it('limits activation to admins, filters by topic and ignores unrelated replies 
   await t.send('/recipes');
   expect(t.latest().text).toContain('https://site.test/recipes/drafts');
   expect(t.latest().text).toContain('кандидаты в основной раздел');
+  expect(t.latest().text).toContain('/recipes new');
   await t.send('Ризотто', 32, 32);
   await t.send('Ризотто', 77);
   setListenOnly(chat.id, true);
@@ -163,6 +169,77 @@ it('limits activation to admins, filters by topic and ignores unrelated replies 
   await t.send('Вчера ели ризотто');
   expect(t.models).toHaveLength(1);
   expect(t.writes).toHaveLength(0);
+});
+
+it('reports classifier failures without passing requests to ordinary chat or losing the edit context', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  const classifier = vi.spyOn(chef, 'wantsRecipe').mockRejectedValue(new Error('unavailable'));
+  await t.send('Ризотто');
+  expect(t.latest().text).toContain('Сбой');
+  expect(t.latest().text).toContain('/recipes new');
+  expect(readLog(chat.id, { limit: 1 })).toEqual([]);
+  expect(t.writes).toEqual([]);
+
+  t.responses.push(proposal, reviewed);
+  await t.send('/recipes new Ризотто');
+  const draft = await t.done();
+  expect(draft.text).toContain('/recipes/draft-');
+  await t.send('Замени вино', draft.message_id);
+  expect(t.latest().text).toContain('Попробуй ещё раз под рецептом');
+  expect(t.latest().text).not.toContain('/recipes new');
+  expect(classifier).toHaveBeenCalledTimes(2);
+  expect(t.writes).toHaveLength(1);
+});
+
+it('queues a fresh reviewed recipe once for any member, using only the explicit new command argument', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  await t.send('/recipes new');
+  expect(t.latest().text).toContain('Укажи блюдо');
+  expect(t.models).toEqual([]);
+  t.responses.push(proposal, reviewed);
+  const original = await t.send('/recipes new Ризотто');
+  const previous = await t.done();
+  t.responses.push(proposal, reviewed);
+  const command = '/recipes new   Ризотто с трюфелем\nНа две порции';
+  const second = await t.send(command, previous.message_id, 31, 2);
+  await t.done();
+  await t.send(command, previous.message_id, 31, 2, second);
+  expect(t.models.map(m => m.text.format.name)).toEqual(['recipe', 'review', 'recipe', 'review']);
+  expect(JSON.parse(t.models[2].input[0].content[0].text)).toMatchObject({
+    request: 'Ризотто с трюфелем\nНа две порции', current: null, history: [],
+  });
+  expect(t.writes).toHaveLength(2);
+  expect(t.writes[1]).toMatchObject({ recipe: reviewed.recipe, revision: second });
+  expect(draftForMessage(chat.id, 31, second)).not.toBe(draftForMessage(chat.id, 31, original));
+});
+
+it('guards explicit drafts and reports disabled creation in topic status', async () => {
+  const t = setup();
+  const command = '/recipes new Ризотто';
+  await t.send(command);
+  expect(t.latest().text).toContain('/recipes on');
+  enableRecipes(chat.id, 31);
+  await t.send(command, 31, 31, 1, undefined, { forward_origin: { type: 'hidden_user', date: 1, sender_user_name: 'Гость' } });
+  await t.send(command, 31, 31, 1, undefined, { sender_chat: chat });
+  expect(t.messages).toHaveLength(1);
+  setListenOnly(chat.id, true);
+  for (const text of ['/recipes', command]) {
+    await t.send(text);
+    expect(t.latest().text).toContain('/listen');
+  }
+  setListenOnly(chat.id, false);
+  vi.spyOn(site, 'recipesConfigured').mockReturnValue(false);
+  for (const text of ['/recipes', command]) {
+    await t.send(text);
+    expect(t.latest().text).toContain('ключ OpenAI');
+  }
+  vi.spyOn(site, 'recipeSiteConfigured').mockReturnValue(false);
+  await t.send('/recipes');
+  expect(t.latest().text).toContain('подключение к сайту');
+  expect(pendingRecipes()).toEqual([]);
+  expect(t.models).toEqual([]);
 });
 
 it('reviews before writing, answers without mutation and edits by reply on the same link', async () => {

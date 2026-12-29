@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
-import { createOpenAIMessage } from '../llm/openaiAssistant.js';
+import { getAnthropic } from '../llm/client.js';
+import { createOpenAIMessage, OpenAIQuotaError } from '../llm/openaiAssistant.js';
+import { logger } from '../logger.js';
 import { type StoredRecipe, recipeSchema } from './schema.js';
 
 const classify = z.strictObject({ relevant: z.boolean() });
@@ -9,8 +11,13 @@ const turn = z.strictObject({
   recipe: recipeSchema.nullable(),
 });
 
+// The filter, draft and review share one OpenAI account. Don't retry a spent
+// balance on every message or pass. The next request after cooldown probes it.
+const quotaCooldownMs = 15 * 60_000;
+let retryOpenAIAt = 0;
+
 async function ask<T extends z.ZodType>(
-  name: string, schema: T, system: string, input: unknown,
+  name: 'wishlist' | 'recipe' | 'review', schema: T, system: string, input: unknown,
 ): Promise<z.infer<T>> {
   const cfg = loadConfig();
   const quick = name === 'wishlist';
@@ -23,20 +30,42 @@ async function ask<T extends z.ZodType>(
       delete jsonSchema.maxLength;
     },
   });
-  const result = await createOpenAIMessage({
-    model: quick ? cfg.OPENAI_CHEAP_MODEL : cfg.RECIPE_MODEL ?? cfg.OPENAI_PRECISE_MODEL,
-    effort: quick ? cfg.OPENAI_CHEAP_EFFORT : cfg.RECIPE_EFFORT,
-    system,
-    messages: [{ role: 'user', content: JSON.stringify(input) }],
-    tools: [],
-    jsonOutput: { name, schema: json },
-    maxTokens: quick ? 1200 : 24000,
-    timeoutMs: quick ? 6000 : 240000,
-    maxRetries: quick ? 0 : 1,
-  });
-  const block = result.content.find((b) => b.type === 'text');
-  if (result.stop_reason !== 'end_turn' || !block) throw new Error('Incomplete recipe response');
-  return schema.parse(JSON.parse(block.text));
+  const messages = [{ role: 'user' as const, content: JSON.stringify(input) }];
+  const maxTokens = quick ? 1200 : 24000;
+  const timeoutMs = quick ? 6000 : 240000;
+  if (Date.now() >= retryOpenAIAt) {
+    try {
+      const result = await createOpenAIMessage({
+        model: quick ? cfg.OPENAI_CHEAP_MODEL : cfg.RECIPE_MODEL ?? cfg.OPENAI_PRECISE_MODEL,
+        effort: quick ? cfg.OPENAI_CHEAP_EFFORT : cfg.RECIPE_EFFORT,
+        system, messages, tools: [], jsonOutput: { name, schema: json },
+        maxTokens, timeoutMs, maxRetries: quick ? 0 : 1,
+      });
+      const block = result.content.find((b) => b.type === 'text');
+      if (result.stop_reason !== 'end_turn' || !block) throw new Error('Incomplete recipe response');
+      return schema.parse(JSON.parse(block.text));
+    } catch (err) {
+      if (!(err instanceof OpenAIQuotaError) || cfg.LLM_PROVIDER === 'openai') throw err;
+      retryOpenAIAt = Date.now() + quotaCooldownMs;
+      logger.warn({ provider: cfg.LLM_PROVIDER, stage: name }, 'recipe quota exhausted, using bot provider');
+    }
+  }
+
+  // Use the bot's configured provider. The single tool is only an output
+  // schema, never an action. The same local validation applies to both paths.
+  const result = await getAnthropic().messages.create({
+    model: quick ? cfg.ANTHROPIC_CLASSIFY_MODEL : cfg.ANTHROPIC_PRECISE_MODEL,
+    system: `${system}\nПередай результат одним вызовом инструмента ${name}. Без отдельного текста.`,
+    messages, max_tokens: maxTokens,
+    tools: [{ name, description: 'Вернуть результат проверки или готовый ответ по схеме.',
+      input_schema: { ...json, type: 'object' } }],
+    tool_choice: { type: 'tool', name },
+  }, { timeout: timeoutMs, maxRetries: 0 });
+  const calls = result.content.filter(b => b.type === 'tool_use');
+  if (result.stop_reason !== 'tool_use' || calls.length !== 1 || calls[0]?.name !== name) {
+    throw new Error('Incomplete recipe tool response');
+  }
+  return schema.parse(calls[0].input);
 }
 
 export async function wantsRecipe(text: string, reply: boolean): Promise<boolean> {

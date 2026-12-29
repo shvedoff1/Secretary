@@ -3,11 +3,13 @@ name: diagnose
 on:
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   logs:
     runs-on: ubuntu-latest
     steps:
-      - name: SSH dump
+      - name: Check recipe intake without logging messages, identifiers or model output
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -16,39 +18,67 @@ jobs:
           port: ${{ secrets.SSH_PORT || 22 }}
           command_timeout: 4m
           script: |
-            set +e
-            cd ~/secretary || { echo "no ~/secretary"; exit 1; }
-            echo "=== compose ps ==="
-            docker compose ps
-            echo "=== bot logs (tail 200) ==="
-            docker compose logs --no-color --tail=200 bot
-            echo "=== DB state (config / members / memory / recent turns) ==="
-            docker compose exec -T bot node -e "
-              const D=require('better-sqlite3');const db=new D(process.env.DATABASE_PATH||'./data/bot.sqlite',{readonly:true});
-              const q=(s)=>{try{return db.prepare(s).all()}catch(e){return 'ERR '+e.message}};
-              console.log('chat_config:',JSON.stringify(q('select chat_id,provider_name,provider_group_id,default_currency,title from chat_config')));
-              console.log('member_map:',JSON.stringify(q('select chat_id,tg_user_id,provider_member_id,member_name from member_map')));
-              console.log('chat_memory:',JSON.stringify(q('select chat_id,content from chat_memory')));
-              console.log('recent_turns:',JSON.stringify(q('select chat_id,role,content,created_at from conversation_turn order by id desc limit 12')));
-              console.log('recent_audit:',JSON.stringify(q('select chat_id,outcome,error,created_at from audit_log order by id desc limit 5')));
-            " || true
-            echo "=== Anthropic reachability from bot container ==="
-            docker compose exec -T bot node -e "fetch('https://api.anthropic.com/v1/models',{headers:{'x-api-key':process.env.ANTHROPIC_API_KEY||'','anthropic-version':'2023-06-01'}}).then(r=>r.text().then(t=>console.log('anthropic status',r.status,'body:',t.slice(0,300)))).catch(e=>console.log('anthropic ERR',e.name,e.message))" || true
-            echo "=== Telegram reachability from bot container ==="
-            docker compose exec -T bot node -e "fetch('https://api.telegram.org').then(r=>console.log('telegram status',r.status)).catch(e=>console.log('telegram ERR',e.name,e.message))" || true
-            echo "=== Telegram Bot API (getMe / getWebhookInfo) from bot container ==="
-            docker compose exec -T bot node -e "
-              const t=process.env.BOT_TOKEN||'';
-              const base='https://api.telegram.org/bot'+t;
-              const hit=(label,url)=>fetch(url).then(r=>r.text().then(b=>console.log(label,'->',r.status,b.slice(0,400)))).catch(e=>console.log(label,'ERR',e.name,e.message));
-              // Real token across methods, plus a throwaway invalid token: a healthy
-              // Telegram answers the dummy with 401 (path OK → 502 is bot-specific);
-              // a 502 on the dummy too means the host's path to the API is broken.
-              (async()=>{
-                await hit('getMe', base+'/getMe');
-                await hit('getWebhookInfo', base+'/getWebhookInfo');
-                await hit('getMe[dummytoken]', 'https://api.telegram.org/bot123456:AAArandominvalidtokenForProbe/getMe');
-              })();
-            " || true
-            echo "=== egress IP ==="
-            docker compose exec -T bot node -e "fetch('https://api.ipify.org').then(r=>r.text()).then(t=>console.log('egress',t)).catch(e=>console.log('egress ERR',e.message))" || true
+            set -eu
+            cd ~/secretary
+            # Public workflow. Aggregate on the host and emit only allow-listed statuses.
+            docker compose logs --no-color --no-log-prefix --since=2h --tail=30000 bot 2>/dev/null |
+              docker compose exec -T bot node -e '
+                const counts = {classifier:0, preparation:0, delivery:0, queue:0, botError:0, conflict:0, start:0};
+                for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
+                  let record;
+                  try { record=JSON.parse(line); } catch { continue; }
+                  if (record.msg==="recipe classifier unavailable") counts.classifier++;
+                  if (record.msg==="recipe preparation failed") counts.preparation++;
+                  if (record.msg==="recipe delivery failed") counts.delivery++;
+                  if (record.msg==="recipe queue failed") counts.queue++;
+                  if (record.msg==="bot error") counts.botError++;
+                  if (record.msg==="bot started (concurrent long polling)") counts.start++;
+                  if (/terminated by other getUpdates/i.test(line)) counts.conflict++;
+                }
+                console.log("CHECK events",JSON.stringify(counts));'
+            docker compose exec -T -e LOG_LEVEL=silent bot node --input-type=module 2>/dev/null <<'JS'
+            import DB from 'better-sqlite3';
+            import {loadConfig} from './dist/config.js';
+            import {recipesConfigured} from './dist/recipes/site.js';
+            import {wantsRecipe} from './dist/recipes/chef.js';
+            const cfg=loadConfig();
+            const db=new DB(cfg.DATABASE_PATH,{readonly:true,fileMustExist:true});
+            const any=(sql,...params)=>Boolean(db.prepare(sql).get(...params));
+            const check=(label,ok)=>console.log("CHECK",label,ok?"yes":"no");
+            check('recipesConfigured',recipesConfigured());
+            check('activeTopic',any('SELECT 1 FROM recipe_topic LEFT JOIN chat_settings USING(chat_id) WHERE coalesce(listen_only,0)=0'));
+            check('quietTopic',any('SELECT 1 FROM recipe_topic JOIN chat_settings USING(chat_id) WHERE listen_only=1'));
+            check('queuePending',any('SELECT 1 FROM recipe_turn WHERE pending=1'));
+            check('lastDeliveryMissing',any('SELECT 1 FROM (SELECT * FROM recipe_turn ORDER BY rowid DESC LIMIT 1) WHERE pending=0 AND reply_id IS NULL'));
+            check('chatLogEnabled',cfg.ENABLE_CHAT_LOG);
+            for(const minutes of [15,90]) {
+              check('ordinaryText'+minutes,any("SELECT 1 FROM chat_message_log JOIN recipe_topic USING(chat_id,thread_id) WHERE role='user' AND kind='text' AND created_at>?",Date.now()-minutes*60000));
+              check('media'+minutes,any("SELECT 1 FROM chat_message_log JOIN recipe_topic USING(chat_id,thread_id) WHERE role='user' AND kind<>'text' AND created_at>?",Date.now()-minutes*60000));
+            }
+            check('newerTextThanJob',any("SELECT 1 FROM chat_message_log l JOIN recipe_topic r USING(chat_id,thread_id) WHERE l.role='user' AND l.kind='text' AND l.created_at>? AND l.message_id>coalesce((SELECT max(t.message_id) FROM recipe_turn t WHERE t.chat_id=r.chat_id AND t.thread_id=r.thread_id),0)",Date.now()-7200000));
+            const tg=async(method,p={})=>{const r=await fetch('https://api.telegram.org/bot'+cfg.BOT_TOKEN+'/'+method+'?'+new URLSearchParams(p),{redirect:'error',signal:AbortSignal.timeout(9000)});if(!r.ok)throw Error();return (await r.json()).result;};
+            try {
+              const me=await tg('getMe'), info=await tg('getWebhookInfo');
+              check('noWebhook',!info.url);
+              check('telegramBacklog',info.pending_update_count>0);
+              let read=true,send=true;
+              for(const {chat_id} of db.prepare("SELECT DISTINCT chat_id FROM recipe_topic LIMIT 10").all()) {
+                const m=await tg('getChatMember',{chat_id,user_id:me.id});
+                read &&= !!me.can_read_all_group_messages || ['administrator','creator'].includes(m.status);
+                send &&= !['left','kicked'].includes(m.status) && m.can_send_messages!==false;
+              }
+              check('canReadOrdinaryText',read);
+              check('canSend',send);
+            } catch { console.log('CHECK telegram unavailable'); }
+            db.close();
+            if (recipesConfigured()) {
+              try {
+                const start=Date.now();
+                check('syntheticDish',await wantsRecipe('Ризотто с трюфелем',false));
+                check('classifierUnderFourSeconds', Date.now()-start<4000);
+              } catch(e) {
+                const code=/^OpenAI responses HTTP (\d{3}):/.exec(e.message)?.[1];
+                console.log('CHECK classifierError',code??(['TimeoutError','AbortError','ZodError','SyntaxError','TypeError'].includes(e.name)?e.name:'other'));
+              }
+            }
+            JS

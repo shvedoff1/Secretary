@@ -256,6 +256,7 @@ it('rates an existing site recipe by picker, link or name, and retries the same 
   await t.tap(1, t.latest(), 'rc:pick:tiramisu');
   const first = t.latest();
   expect(first.text).toContain('https://site.test/recipes/tiramisu');
+  expect(first.text).not.toContain('«Черновик»');
   expect(first.message_thread_id).toBe(31);
   expect(await t.tap(1, first, 'rc:finish')).toContain('хотя бы одна');
   const poll = openPoll(chat.id, 31, 'tiramisu')!;
@@ -320,6 +321,7 @@ it('binds draft actions to their topic, checks admin and revision, and keeps vot
   const confirmation = t.latest();
   const confirm = `rc:confirm:${first.message_id}:${original}`;
   expect(confirmation.text).toContain('основном разделе');
+  expect(confirmation.text).toContain('Оценки сохранятся');
   expect(await t.tap(1, confirmation, confirm)).toContain('администратор');
   t.drafts.set(id, { revision: 120, recipe });
   await t.tap(99, confirmation, confirm);
@@ -328,10 +330,14 @@ it('binds draft actions to their topic, checks admin and revision, and keeps vot
 
   await t.send('/recipes rate', first.message_id);
   const old = t.latest().message_id;
+  expect(t.current(old).text).toContain('все увидят в рейтинге название, пометку «Черновик» и оценки без имён');
+  expect(t.current(old).text).toContain('Ссылки и текста рецепта там не будет');
   await t.rate(1, old, [1, 2, 3, 4]);
   await t.tap(1, old, 'rc:finish');
-  expect(t.current(old).text).toContain('после публикации');
+  expect(t.current(old).text).toContain('https://site.test/recipes/rating');
+  expect(t.current(old).text).not.toMatch(/после публикации|Повторю|draft-/);
   expect(t.ratings[0]!.body).toMatchObject({ slug: 'draft-' + id });
+  expect(t.catalog).toHaveLength(1);
   await t.tap(1, first, 'rc:rate');
   const survey = t.latest().message_id;
   const poll = openPoll(chat.id, 31, 'draft-' + id)!;
@@ -345,11 +351,32 @@ it('binds draft actions to their topic, checks admin and revision, and keeps vot
   expect(t.ratings[1]!.body).toMatchObject({ slug: 'risotto', overall: 5 });
   await t.tap(1, first, 'rc:rate');
   expect(t.latest().text).toContain('https://site.test/recipes/risotto');
+  expect(t.latest().text).not.toContain('«Черновик»');
   expect(t.models).toHaveLength(3);
   t.responses.push({ relevant: true }, proposal, reviewed);
   await t.send('Убери трюфель', first.message_id, 31, 1, 150);
   expect((await t.done()).text).toContain('уже опубликован');
   expect(t.writes).toHaveLength(1);
+});
+
+it('retries a draft rating after an outage without asking for publication', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  t.responses.push({ relevant: true }, proposal, reviewed);
+  const original = await t.send('Ризотто');
+  await t.done();
+  await t.send('/recipes rate', original);
+  const survey = t.latest().message_id;
+  await t.rate(1, survey, [1, 2, 3, 4]);
+  t.setUnavailable(true);
+  await t.tap(1, survey, 'rc:finish');
+  expect(t.current(survey).text).toContain('Повторю отправку автоматически');
+  expect(t.current(survey).text).not.toContain('после публикации');
+  expect(pendingPolls()).toHaveLength(1);
+  t.setUnavailable(false);
+  await retryRatings();
+  expect(pendingPolls()).toEqual([]);
+  expect(t.ratings).toEqual([t.ratings[0], t.ratings[0]]);
 });
 
 it('blocks off-topic taps and unlisted links and never submits cancelled polls', async () => {

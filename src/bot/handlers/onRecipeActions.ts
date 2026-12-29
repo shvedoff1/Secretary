@@ -3,7 +3,7 @@ import { draftForMessage, recipeTopic } from '../../db/repos/recipe.repo.js';
 import { renameOpenPoll } from '../../db/repos/recipeRating.repo.js';
 import { logger } from '../../logger.js';
 import {
-  currentDraft, draftLink, publicRecipes, publishDraft, recipeLink, recipeSiteConfigured,
+  currentDraft, draftIdForRating, draftLink, publicRecipes, publishDraft, recipeLink, recipeSiteConfigured,
 } from '../../recipes/site.js';
 import { isForwarded } from '../forwarded.js';
 import { isQuietChat } from '../listenMode.js';
@@ -50,7 +50,7 @@ async function fromCatalog(ctx: Context, thread: number, query = '', page = 0) {
   if (page) keyboard.text('← Назад', `rc:page:${page - 1}`);
   if (start + pageSize < recipes.length) keyboard.text('Дальше →', `rc:page:${page + 1}`);
   const text = (query ? 'Не смог однозначно определить блюдо. ' : '') +
-    'Выбери рецепт из каталога или укажи ссылку после /recipes rate. Чтобы оценить черновик, ответь на него командой /recipes rate.';
+    'Выбери рецепт из каталога или отправь /recipes rate со ссылкой на рецепт или черновик.';
   if (ctx.callbackQuery?.data?.startsWith('rc:page:')) {
     await ctx.editMessageText(text, { reply_markup: keyboard });
   } else {
@@ -59,20 +59,25 @@ async function fromCatalog(ctx: Context, thread: number, query = '', page = 0) {
 }
 
 async function fromDraft(ctx: Context, thread: number, message: number, publish: boolean) {
-  const chat = ctx.chat!.id;
-  const id = draftForMessage(chat, thread, message);
+  const id = draftForMessage(ctx.chat!.id, thread, message);
   if (!id) {
     await ctx.reply(`Отправь /recipes ${publish ? 'publish' : 'rate'} в ответ на черновик в этой теме.`);
     return;
   }
+  return draftAction(ctx, thread, id, publish ? message : undefined);
+}
+
+// A public URL can start a poll. Publication still requires a message mapped
+// to the original draft in this chat and topic.
+async function draftAction(ctx: Context, thread: number, id: string, publishMessage?: number) {
   const draft = await currentDraft(id);
   if (!draft) {
-    await ctx.reply('Этот черновик ещё не готов.');
+    await ctx.reply('Черновик не найден или ещё не готов.');
     return;
   }
   const slug = draft.publishedSlug ?? `draft-${id}`;
-  if (draft.publishedSlug) renameOpenPoll(chat, thread, `draft-${id}`, slug);
-  if (!publish) return startRecipePoll(ctx, thread, { slug, title: draft.recipe.title });
+  if (draft.publishedSlug) renameOpenPoll(ctx.chat!.id, thread, `draft-${id}`, slug);
+  if (publishMessage === undefined) return startRecipePoll(ctx, thread, { slug, title: draft.recipe.title });
   if (draft.publishedSlug) {
     await ctx.reply(`Уже в основном разделе.\n${recipeLink(slug)}`, noPreview);
     return;
@@ -83,7 +88,7 @@ async function fromDraft(ctx: Context, thread: number, message: number, publish:
   ].join('\n'), {
     ...noPreview,
     reply_markup: new InlineKeyboard()
-      .text('Да, опубликовать', `rc:confirm:${message}:${draft.revision}`)
+      .text('Да, опубликовать', `rc:confirm:${publishMessage}:${draft.revision}`)
       .text('Оставить в черновиках', 'rc:keep'),
   });
 }
@@ -139,6 +144,8 @@ export async function recipeAction(ctx: Context, thread: number, arg: string) {
   if (!query && reply && reply !== thread) {
     return runAction(ctx, () => fromDraft(ctx, thread, reply, false));
   }
+  const id = draftIdForRating(query);
+  if (id) return runAction(ctx, () => draftAction(ctx, thread, id));
   return runAction(ctx, () => fromCatalog(ctx, thread, query));
 }
 

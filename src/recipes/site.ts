@@ -20,6 +20,17 @@ export function draftLink(id: string): string {
   return recipeLink(`draft-${id}`);
 }
 
+// Extract just the UUID from a slug or the site's own canonical link.
+// Authenticated requests are always built from the configured origin.
+const draftUuid = z.uuidv4();
+export function draftIdForRating(query: string): string | undefined {
+  const prefix = draftLink('');
+  const id = query.startsWith('draft-') ? query.slice('draft-'.length)
+    : query.startsWith(prefix) ? query.slice(prefix.length).split(/[?#]/)[0]!.replace(/\/$/, '')
+    : undefined;
+  return draftUuid.safeParse(id).data?.toLowerCase();
+}
+
 async function call(path: string, method = 'GET', body?: unknown) {
   const cfg = loadConfig();
   const url = new URL(`/api/${path}`, cfg.RECIPE_SITE_URL);

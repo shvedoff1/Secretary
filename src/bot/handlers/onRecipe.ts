@@ -4,7 +4,7 @@ import {
 } from '../../db/repos/recipe.repo.js';
 import { logger } from '../../logger.js';
 import { wantsRecipe } from '../../recipes/chef.js';
-import { recipesConfigured } from '../../recipes/site.js';
+import { recipeLink, recipeSiteConfigured, recipesConfigured } from '../../recipes/site.js';
 import { runRecipes } from '../../recipes/worker.js';
 import { isForwarded } from '../forwarded.js';
 import { isQuietChat } from '../listenMode.js';
@@ -13,10 +13,15 @@ import { threadIdOf } from '../threads.js';
 import { recipeAction } from './onRecipeActions.js';
 
 const actions = [
-  '/recipes rate — выбери блюдо с сайта, укажи ссылку или ответь на черновик.',
+  '/recipes rate — выбери блюдо из каталога, укажи ссылку или ответь на черновик.',
   '/recipes rating — рейтинг рецептов.',
   '/recipes publish — опубликовать черновик ответом на него (для верховного админа).',
 ].join('\n');
+
+function draftNotice() {
+  const link = recipeSiteConfigured() ? `\n${recipeLink('drafts')}` : '';
+  return `Черновики открыты всем на сайте. Это кандидаты в основной раздел.${link}`;
+}
 
 export async function cmdRecipes(ctx: Context) {
   const thread = threadIdOf(ctx.message);
@@ -29,9 +34,10 @@ export async function cmdRecipes(ctx: Context) {
   const arg = String(ctx.match ?? '').trim();
   const topic = recipeTopic(chat, thread);
   if (!arg) {
-    await ctx.reply(topic
-      ? 'Вишлист включён. Напиши название блюда. Вопросы и правки отправляй ответом на рецепт.\n' + actions + '\nПравила темы — ' + (topic.style || 'ресторанный уровень дома.')
-      : 'Здесь вишлист выключен. Администратор бота может включить его через /recipes on.');
+    await ctx.reply(topic ? [
+      'Вишлист включён. Напиши название блюда. Вопросы и правки отправляй ответом на рецепт.',
+      draftNotice(), actions, 'Правила темы — ' + (topic.style || 'ресторанный уровень дома.'),
+    ].join('\n') : 'Здесь вишлист выключен. Администратор бота может включить его через /recipes on.');
     return;
   }
   if (/^(rate|rating|publish)(?:\s|$)/.test(arg)) {
@@ -44,14 +50,17 @@ export async function cmdRecipes(ctx: Context) {
   }
   if (arg === 'off') {
     disableRecipes(chat, thread);
-    await ctx.reply('Вишлист выключен. Существующие ссылки по-прежнему работают.');
+    await ctx.reply('Вишлист выключен. Готовые черновики остаются открытыми на сайте.');
   } else if (arg === 'on') {
     if (!recipesConfigured() || isQuietChat(ctx)) {
       await ctx.reply('Для вишлиста нужны настройки сайта, ключ OpenAI и отключённый режим /listen.');
       return;
     }
     enableRecipes(chat, thread);
-    await ctx.reply('Вишлист включён в этой теме. Напиши, например, «Ризотто с трюфелем». Черновик виден всем, у кого есть ссылка. Для правок ответь на него.\n' + actions + '\nСвои правила — /recipes style текст');
+    await ctx.reply([
+      'Вишлист включён в этой теме. Напиши, например, «Ризотто с трюфелем». Для правок ответь на черновик.',
+      draftNotice(), actions, 'Свои правила — /recipes style текст',
+    ].join('\n'));
   } else if (topic && (arg === 'reset' || /^style\s+\S/.test(arg))) {
     const style = arg === 'reset' ? '' : arg.slice(5).trim();
     if (style.length > 3000) {

@@ -16,73 +16,41 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
-          command_timeout: 4m
+          command_timeout: 10m
           script: |
             set -eu
             cd ~/secretary
-            # Public workflow. Aggregate on the host and emit only allow-listed statuses.
-            docker compose logs --no-color --no-log-prefix --since=2h --tail=30000 bot 2>/dev/null |
-              docker compose exec -T bot node -e '
-                const counts = {classifier:0, preparation:0, delivery:0, queue:0, botError:0, conflict:0, start:0};
-                for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
-                  let record;
-                  try { record=JSON.parse(line); } catch { continue; }
-                  if (record.msg==="recipe classifier unavailable") {
-                    counts.classifier++;
-                    counts.lastClassifierMinutes=Math.round((Date.now()-Number(record.time))/60000);
-                  }
-                  if (record.msg==="recipe preparation failed") counts.preparation++;
-                  if (record.msg==="recipe delivery failed") counts.delivery++;
-                  if (record.msg==="recipe queue failed") counts.queue++;
-                  if (record.msg==="bot error") counts.botError++;
-                  if (record.msg==="bot started (concurrent long polling)") counts.start++;
-                  if (/terminated by other getUpdates/i.test(line)) counts.conflict++;
-                }
-                console.log("CHECK events",JSON.stringify(counts));'
-            docker compose exec -T -e LOG_LEVEL=fatal bot node --input-type=module 2>/dev/null <<'JS'
-            import DB from 'better-sqlite3';
-            import {loadConfig} from './dist/config.js';
-            import {recipesConfigured} from './dist/recipes/site.js';
-            import {wantsRecipe} from './dist/recipes/chef.js';
-            const cfg=loadConfig();
-            const db=new DB(cfg.DATABASE_PATH,{readonly:true,fileMustExist:true});
-            const any=(sql,...params)=>Boolean(db.prepare(sql).get(...params));
-            const check=(label,ok)=>console.log("CHECK",label,ok?"yes":"no");
-            check('recipesConfigured',recipesConfigured());
-            check('activeTopic',any('SELECT 1 FROM recipe_topic LEFT JOIN chat_settings USING(chat_id) WHERE coalesce(listen_only,0)=0'));
-            check('quietTopic',any('SELECT 1 FROM recipe_topic JOIN chat_settings USING(chat_id) WHERE listen_only=1'));
-            check('queuePending',any('SELECT 1 FROM recipe_turn WHERE pending=1'));
-            check('lastDeliveryMissing',any('SELECT 1 FROM (SELECT * FROM recipe_turn ORDER BY rowid DESC LIMIT 1) WHERE pending=0 AND reply_id IS NULL'));
-            check('chatLogEnabled',cfg.ENABLE_CHAT_LOG);
-            for(const minutes of [15,90]) {
-              check('ordinaryText'+minutes,any("SELECT 1 FROM chat_message_log JOIN recipe_topic USING(chat_id,thread_id) WHERE role='user' AND kind='text' AND created_at>?",Date.now()-minutes*60000));
-              check('media'+minutes,any("SELECT 1 FROM chat_message_log JOIN recipe_topic USING(chat_id,thread_id) WHERE role='user' AND kind<>'text' AND created_at>?",Date.now()-minutes*60000));
-            }
-            check('newerTextThanJob',any("SELECT 1 FROM chat_message_log l JOIN recipe_topic r USING(chat_id,thread_id) WHERE l.role='user' AND l.kind='text' AND l.created_at>? AND l.message_id>coalesce((SELECT max(t.message_id) FROM recipe_turn t WHERE t.chat_id=r.chat_id AND t.thread_id=r.thread_id),0)",Date.now()-7200000));
-            const tg=async(method,p={})=>{const r=await fetch('https://api.telegram.org/bot'+cfg.BOT_TOKEN+'/'+method+'?'+new URLSearchParams(p),{redirect:'error',signal:AbortSignal.timeout(9000)});if(!r.ok)throw Error();return (await r.json()).result;};
+            # Separate process with synthetic input and no Telegram, site or DB writes.
+            docker compose exec -T -e LOG_LEVEL=fatal -e DATABASE_PATH=:memory: bot node --input-type=module 2>/dev/null <<'JS'
+            const send=globalThis.fetch;
+            globalThis.fetch=async function(url, opts) {
+              const path=new URL(url).pathname;
+              if (!path.endsWith('/responses') && !path.endsWith('/messages')) throw Error('Unexpected destination');
+              const result=await send(url,opts);
+              console.log('CHECK provider',path.endsWith('/responses')?'primary':'backup',result.status);
+              return result;
+            };
+            const {wantsRecipe, cook}=await import('./dist/recipes/chef.js');
+            const {recipeSchema}=await import('./dist/recipes/schema.js');
             try {
-              const me=await tg('getMe'), info=await tg('getWebhookInfo');
-              check('noWebhook',!info.url);
-              check('telegramBacklog',info.pending_update_count>0);
-              let read=true,send=true;
-              for(const {chat_id} of db.prepare("SELECT DISTINCT chat_id FROM recipe_topic LIMIT 10").all()) {
-                const m=await tg('getChatMember',{chat_id,user_id:me.id});
-                read &&= !!me.can_read_all_group_messages || ['administrator','creator'].includes(m.status);
-                send &&= !['left','kicked'].includes(m.status) && m.can_send_messages!==false;
+              const request='Овсяная каша с яблоком на молоке';
+              const accepted=await wantsRecipe(request,false);
+              console.log('CHECK dish', accepted?'accepted':'skipped');
+              if (!accepted) process.exit(1);
+              const result=await cook({request,style:'Две порции. Простой завтрак, до пяти ингредиентов.',current:null,history:[]});
+              const valid=recipeSchema.safeParse(result.recipe).success;
+              console.log('CHECK reviewed', valid?'valid':'empty');
+              if (!valid) process.exitCode=1;
+            } catch (err) {
+              const label=['APIError','TimeoutError','APIConnectionTimeoutError','ZodError','OpenAIQuotaError','SyntaxError','BadRequestError'].includes(err.name)?err.name:'other';
+              console.log('CHECK failed',label,/Incomplete recipe tool response/.test(err.message)?'missing_tool':'');
+              if (label==='ZodError') {
+                for(const issue of err.issues.slice(0,4)) {
+                  const field=['recipe','message','relevant'].includes(issue.path[0])?issue.path[0]:'other';
+                  const sub=['ingredients','nutrition','steps','notes','time','baseServings'].includes(issue.path[1])?issue.path[1]:'other';
+                  console.log('CHECK validation',field,sub,issue.code);
+                }
               }
-              check('canReadOrdinaryText',read);
-              check('canSend',send);
-            } catch { console.log('CHECK telegram unavailable'); }
-            db.close();
-            if (recipesConfigured()) {
-              try {
-                const start=Date.now();
-                check('syntheticDish',await wantsRecipe('Ризотто с трюфелем',false));
-                check('classifierUnderFourSeconds', Date.now()-start<4000);
-              } catch(e) {
-                if(/insufficient_quota/.test(e.message)) console.log('CHECK quota exhausted');
-                const code=/^OpenAI responses HTTP (\d{3}):/.exec(e.message)?.[1];
-                console.log('CHECK classifierError',code??(['TimeoutError','AbortError','ZodError','SyntaxError','TypeError'].includes(e.name)?e.name:'other'));
-              }
+              process.exitCode=1;
             }
             JS

@@ -423,7 +423,11 @@ webhooks with the same handlers if you later want to scale.
 3. A bot manager runs `/recipes on` inside a dedicated topic. Use `/recipes` for status, `/recipes style …` for up to 3000 characters of shared preferences, `/recipes reset` for the default restaurant style, and `/recipes off` to stop. See the [Russian prompt for creating a preset](RECIPE-PRESET.md).
 4. Write “Ризотто с трюфелем”. Reply to the idea, draft link or clarification to continue. “Чем заменить вино?” asks a question. “Замени на бульон” revises the same URL. Everyone with bot access in the original topic can collaborate. **All drafts are public.** The site lists them as candidates for the main catalogue at `/recipes/drafts`, linked from `/recipes` in Telegram. Disabling the topic leaves existing drafts visible.
 
-The cheap OpenAI tier filters candidate text messages in enabled topics. Each accepted request goes to `RECIPE_MODEL` (defaults to `OPENAI_PRECISE_MODEL`) with `RECIPE_EFFORT` (default `high`). A second pass reviews proposed writes. Both are optional Actions variables. The bot stores requests, replies and draft IDs in SQLite and sends the original brief, up to eight recent turns on that dish, the topic preset and current recipe to OpenAI. Draft writes send the structured recipe and revision to the site. Model checks cannot guarantee food safety or a tested result.
+The cheap OpenAI tier filters candidate text messages in enabled topics. If the filter fails, the bot explains how to retry. Any participant with bot access can also send `/recipes new Ризотто с трюфелем` to start a separate draft directly. This uses only the text after `new`, even when sent as a reply.
+
+Each accepted request goes to `RECIPE_MODEL` (defaults to `OPENAI_PRECISE_MODEL`) with `RECIPE_EFFORT` (default `high`). Both are optional Actions variables. If OpenAI reports `insufficient_quota`, the current step and subsequent recipe requests use the bot's configured DeepSeek or Anthropic provider for 15 minutes. The next request then tries OpenAI again. With `LLM_PROVIDER=openai`, there is no second provider. Ordinary rate limits don't trigger a provider change.
+
+The bot stores requests, replies and draft IDs in SQLite. The provider receives the original brief, up to eight recent turns on that dish, the topic preset and current recipe. All proposed writes require an independent review pass and local schema validation. Draft writes send the structured recipe and revision to the site. Model checks cannot guarantee food safety or a tested result.
 
 ### Voting and publication
 

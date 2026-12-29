@@ -272,6 +272,23 @@ const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504]);
 const DEFAULT_RETRIES = 3;
 const DEFAULT_TIMEOUT_MS = 120_000;
 
+// Retrying a billing refusal as a temporary rate limit cannot succeed.
+export class OpenAIQuotaError extends Error {
+  constructor() {
+    super('OpenAI responses HTTP 429: insufficient_quota');
+    this.name = 'OpenAIQuotaError';
+  }
+}
+
+function outOfQuota(body: string): boolean {
+  try {
+    const { error } = JSON.parse(body);
+    return error?.code === 'insufficient_quota' || error?.type === 'insufficient_quota';
+  } catch {
+    return false;
+  }
+}
+
 /** One model call through the OpenAI Responses API. */
 export async function createOpenAIMessage(req: ModelRequest): Promise<ModelTurn> {
   const cfg = loadConfig();
@@ -314,8 +331,9 @@ export async function createOpenAIMessage(req: ModelRequest): Promise<ModelTurn>
       continue;
     }
     if (res.ok) return fromResponsesOutput((await res.json()) as ResponsesBody);
-    const detail = (await res.text().catch(() => '')).slice(0, 500);
-    lastErr = new Error(`OpenAI responses HTTP ${res.status}: ${detail}`);
+    const detail = await res.text().catch(() => '');
+    if (res.status === 429 && outOfQuota(detail)) throw new OpenAIQuotaError();
+    lastErr = new Error(`OpenAI responses HTTP ${res.status}: ${detail.slice(0, 500)}`);
     if (!RETRYABLE.has(res.status)) break;
   }
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));

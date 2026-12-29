@@ -13,6 +13,7 @@ import { threadIdOf } from '../threads.js';
 import { recipeAction } from './onRecipeActions.js';
 
 const actions = [
+  '/recipes new Название блюда — создать новый черновик.',
   '/recipes rate — выбери блюдо из каталога, укажи ссылку или ответь на черновик.',
   '/recipes rating — рейтинг рецептов.',
   '/recipes publish — опубликовать черновик ответом на него (для верховного админа).',
@@ -21,6 +22,18 @@ const actions = [
 function draftNotice() {
   const link = recipeSiteConfigured() ? `\n${recipeLink('drafts')}` : '';
   return `Черновики открыты всем на сайте. Это кандидаты в основной раздел.${link}`;
+}
+
+function creationBlocker(ctx: Context) {
+  if (isQuietChat(ctx)) return 'Создание черновиков приостановлено. В этом чате включён режим /listen.';
+  if (!recipeSiteConfigured()) return 'Создание черновиков недоступно. Администратору нужно настроить подключение к сайту.';
+  if (!recipesConfigured()) return 'Создание черновиков недоступно. Администратору нужно настроить ключ OpenAI.';
+}
+
+async function queueRecipe(ctx: Context, thread: number, request: string, draft?: string) {
+  if (!enqueueRecipe(ctx.chat!.id, thread, ctx.message!.message_id, request, draft)) return;
+  await ctx.react('👀').catch(() => {});
+  runRecipes(ctx.api);
 }
 
 export async function cmdRecipes(ctx: Context) {
@@ -33,11 +46,31 @@ export async function cmdRecipes(ctx: Context) {
   const chat = ctx.chat.id;
   const arg = String(ctx.match ?? '').trim();
   const topic = recipeTopic(chat, thread);
-  if (!arg) {
-    await ctx.reply(topic ? [
+  const newDraft = /^new(?:\s|$)/.test(arg);
+  if (!arg || newDraft) {
+    if (newDraft && (ctx.from.is_bot || ctx.message?.sender_chat || isForwarded(ctx.message))) return;
+    if (!topic) {
+      await ctx.reply('Здесь вишлист выключен. Администратор бота может включить его через /recipes on.');
+      return;
+    }
+    const blocker = creationBlocker(ctx);
+    if (blocker) {
+      await ctx.reply(blocker);
+      return;
+    }
+    if (newDraft) {
+      // An explicit request always starts a fresh draft, even under another recipe.
+      const request = arg.slice('new'.length).trim();
+      if (!request) {
+        await ctx.reply('Укажи блюдо после команды. Например, /recipes new Ризотто с трюфелем.');
+        return;
+      }
+      return queueRecipe(ctx, thread, request);
+    }
+    await ctx.reply([
       'Вишлист включён. Напиши название блюда. Вопросы и правки отправляй ответом на рецепт.',
       draftNotice(), actions, 'Правила темы — ' + (topic.style || 'ресторанный уровень дома.'),
-    ].join('\n') : 'Здесь вишлист выключен. Администратор бота может включить его через /recipes on.');
+    ].join('\n'));
     return;
   }
   if (/^(rate|rating|publish)(?:\s|$)/.test(arg)) {
@@ -52,8 +85,9 @@ export async function cmdRecipes(ctx: Context) {
     disableRecipes(chat, thread);
     await ctx.reply('Вишлист выключен. Готовые черновики остаются открытыми на сайте.');
   } else if (arg === 'on') {
-    if (!recipesConfigured() || isQuietChat(ctx)) {
-      await ctx.reply('Для вишлиста нужны настройки сайта, ключ OpenAI и отключённый режим /listen.');
+    const blocker = creationBlocker(ctx);
+    if (blocker) {
+      await ctx.reply(blocker);
       return;
     }
     enableRecipes(chat, thread);
@@ -93,12 +127,11 @@ export async function onRecipe(ctx: Context): Promise<boolean> {
     if (!await wantsRecipe(msg.text, !!draft)) return !!draft;
   } catch {
     logger.warn({ chat }, 'recipe classifier unavailable');
-    if (draft) await ctx.reply('Не получилось разобрать ответ. Попробуй ещё раз под рецептом.');
-    return !!draft;
+    await ctx.reply(draft
+      ? 'Не получилось разобрать ответ. Попробуй ещё раз под рецептом.'
+      : 'Сбой при распознавании запроса. Чтобы создать черновик, укажи блюдо явно, например /recipes new Ризотто с трюфелем.');
+    return true;
   }
-  if (enqueueRecipe(chat, thread, msg.message_id, msg.text, draft)) {
-    await ctx.react('👀').catch(() => {});
-    runRecipes(ctx.api);
-  }
+  await queueRecipe(ctx, thread, msg.text, draft);
   return true;
 }

@@ -1,40 +1,72 @@
 import { z } from 'zod';
 import { loadConfig } from '../config.js';
+import type { PollResult } from '../db/repos/recipeRating.repo.js';
 import { type Recipe, storedRecipeSchema } from './schema.js';
 
-export function recipesConfigured(): boolean {
+export function recipeSiteConfigured(): boolean {
   const cfg = loadConfig();
-  return !!(cfg.RECIPE_SITE_URL && cfg.RECIPE_DRAFT_TOKEN && cfg.OPENAI_API_KEY);
+  return !!(cfg.RECIPE_SITE_URL && cfg.RECIPE_DRAFT_TOKEN);
+}
+
+export function recipesConfigured(): boolean {
+  return recipeSiteConfigured() && !!loadConfig().OPENAI_API_KEY;
+}
+
+export function recipeLink(slug: string): string {
+  return new URL(`/recipes/${slug}`, loadConfig().RECIPE_SITE_URL).href;
 }
 
 export function draftLink(id: string): string {
-  return new URL(`/recipes/draft-${id}`, loadConfig().RECIPE_SITE_URL).href;
+  return recipeLink(`draft-${id}`);
 }
 
-async function call(id: string, body?: string) {
+async function call(path: string, method = 'GET', body?: unknown) {
   const cfg = loadConfig();
-  const url = new URL(`/api/recipe-drafts/${id}`, cfg.RECIPE_SITE_URL);
+  const url = new URL(`/api/${path}`, cfg.RECIPE_SITE_URL);
   return fetch(url, {
-    method: body ? 'PUT' : 'GET',
+    method,
     headers: {
       authorization: `Bearer ${cfg.RECIPE_DRAFT_TOKEN}`,
       'content-type': 'application/json',
     },
-    body,
+    body: body === undefined ? undefined : JSON.stringify(body),
     redirect: 'error',
     signal: AbortSignal.timeout(15000),
   });
 }
 
+const publicSlug = z.string().regex(/^(?!draft-)[a-z0-9][a-z0-9-]*$/);
+const entry = z.strictObject({ slug: publicSlug, title: z.string().trim().min(1).max(200) });
+export type CatalogEntry = z.infer<typeof entry>;
+
 export async function currentDraft(id: string) {
-  const res = await call(id);
+  const res = await call(`recipe-drafts/${id}`);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Draft read HTTP ${res.status}`);
-  return z.strictObject({ revision: z.number().int().positive(), recipe: storedRecipeSchema })
-    .parse(await res.json());
+  return z.strictObject({
+    revision: z.number().int().positive(), recipe: storedRecipeSchema, publishedSlug: publicSlug.optional(),
+  }).parse(await res.json());
 }
 
 export async function saveDraft(id: string, revision: number, recipe: Recipe) {
-  const res = await call(id, JSON.stringify({ revision, recipe }));
+  const res = await call(`recipe-drafts/${id}`, 'PUT', { revision, recipe });
   if (res.status !== 204) throw new Error(`Draft write HTTP ${res.status}`);
+}
+
+export async function publicRecipes(): Promise<CatalogEntry[]> {
+  const res = await call('recipes');
+  if (!res.ok) throw new Error(`Recipe list HTTP ${res.status}`);
+  return entry.array().parse(await res.json());
+}
+
+export async function publishDraft(id: string, revision: number) {
+  const res = await call(`recipe-drafts/${id}/publish`, 'POST', { revision });
+  if (res.status === 409) return null;
+  if (!res.ok) throw new Error(`Recipe publication HTTP ${res.status}`);
+  return entry.parse(await res.json());
+}
+
+export async function sendRating(id: string, totals: PollResult) {
+  const res = await call(`recipe-ratings/${id}`, 'PUT', totals);
+  if (res.status !== 204) throw new Error(`Rating write HTTP ${res.status}`);
 }

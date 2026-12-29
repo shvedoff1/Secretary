@@ -59,6 +59,7 @@ import {
   cmdProfile,
 } from './commands/admin.js';
 import { cmdRecipes } from './handlers/onRecipe.js';
+import { handleRecipeCallback } from './handlers/onRecipeActions.js';
 import { onMessage } from './handlers/onMessage.js';
 import { onPhoto } from './handlers/onPhoto.js';
 import { onDocument } from './handlers/onDocument.js';
@@ -202,6 +203,7 @@ export function buildBot(token: string): Bot {
   bot.callbackQuery(/^m:/, handleModeCallback);
   bot.callbackQuery(/^fdt:/, handleDayTypeCallback);
   bot.callbackQuery(/^rest:/, handleRestaurantCallback);
+  bot.callbackQuery(/^rc:/, handleRecipeCallback);
 
   // Reaction taps: the forward batch's "process now" button. Delivered only
   // because index.ts requests message_reaction in allowed_updates; runs behind
@@ -263,7 +265,7 @@ export const BOT_COMMANDS = [
   { command: 'restaurants', description: 'Рейтинг ресторанов и отзывы этого чата' },
   { command: 'slang', description: 'Словечки, которые я подхватил из чата' },
   { command: 'rules', description: 'Правила поведения в этом чате (/rules add <текст>)' },
-  { command: 'recipes', description: 'Вишлист рецептов в этой теме' },
+  { command: 'recipes', description: 'Рецепты, голосование и рейтинг в этой теме' },
   { command: 'food', description: 'Дневник еды: калории за день/неделю, цель' },
   { command: 'trata', description: 'Слова, которые я считаю тратами' },
   { command: 'ping', description: 'Пингануть состав (/ping show — глянуть без пинга)' },

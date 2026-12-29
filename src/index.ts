@@ -8,6 +8,7 @@ import { ensureAdmin } from './db/repos/users.repo.js';
 import { expireOld } from './db/repos/pending.repo.js';
 import { buildBot, BOT_COMMANDS } from './bot/bot.js';
 import { runRecipes } from './recipes/worker.js';
+import { retryRatings } from './recipes/ratings.js';
 import { runDueTasks } from './scheduler.js';
 import { runDueWatches } from './watch/poller.js';
 import { runDueCalendarFetches } from './calendar/poller.js';
@@ -69,6 +70,7 @@ async function main(): Promise<void> {
   // same tick (each watch keeps its own next-check time, so the minute tick is
   // just the heartbeat).
   const scheduler = setInterval(() => {
+    void retryRatings().catch(() => logger.warn('recipe rating retry failed'));
     void runDueTasks(bot).catch((err) => {
       logger.warn({ err }, 'scheduler tick failed');
     });

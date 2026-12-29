@@ -10,6 +10,13 @@ import { isForwarded } from '../forwarded.js';
 import { isQuietChat } from '../listenMode.js';
 import { canManageChat } from '../permissions.js';
 import { threadIdOf } from '../threads.js';
+import { recipeAction } from './onRecipeActions.js';
+
+const actions = [
+  '/recipes rate — выбери блюдо с сайта, укажи ссылку или ответь на черновик.',
+  '/recipes rating — рейтинг рецептов.',
+  '/recipes publish — опубликовать черновик ответом на него (для верховного админа).',
+].join('\n');
 
 export async function cmdRecipes(ctx: Context) {
   const thread = threadIdOf(ctx.message);
@@ -23,8 +30,12 @@ export async function cmdRecipes(ctx: Context) {
   const topic = recipeTopic(chat, thread);
   if (!arg) {
     await ctx.reply(topic
-      ? 'Вишлист включён. Напиши название блюда. Вопросы и правки отправляй ответом на рецепт.\nПравила темы — ' + (topic.style || 'ресторанный уровень дома.')
+      ? 'Вишлист включён. Напиши название блюда. Вопросы и правки отправляй ответом на рецепт.\n' + actions + '\nПравила темы — ' + (topic.style || 'ресторанный уровень дома.')
       : 'Здесь вишлист выключен. Администратор бота может включить его через /recipes on.');
+    return;
+  }
+  if (/^(rate|rating|publish)(?:\s|$)/.test(arg)) {
+    await recipeAction(ctx, thread, arg);
     return;
   }
   if (!canManageChat(ctx.from.id, chat)) {
@@ -40,7 +51,7 @@ export async function cmdRecipes(ctx: Context) {
       return;
     }
     enableRecipes(chat, thread);
-    await ctx.reply('Вишлист включён в этой теме. Напиши, например, «Ризотто с трюфелем». Черновик виден всем, у кого есть ссылка. Для правок ответь на него.\nСвои правила — /recipes style текст');
+    await ctx.reply('Вишлист включён в этой теме. Напиши, например, «Ризотто с трюфелем». Черновик виден всем, у кого есть ссылка. Для правок ответь на него.\n' + actions + '\nСвои правила — /recipes style текст');
   } else if (topic && (arg === 'reset' || /^style\s+\S/.test(arg))) {
     const style = arg === 'reset' ? '' : arg.slice(5).trim();
     if (style.length > 3000) {
@@ -50,7 +61,7 @@ export async function cmdRecipes(ctx: Context) {
     setRecipeStyle(chat, thread, style);
     await ctx.reply(style ? 'Сохранил правила для этой темы.' : 'Вернул стандартные правила.');
   } else {
-    await ctx.reply('/recipes on или off · /recipes style текст · /recipes reset');
+    await ctx.reply('/recipes on или off · /recipes style текст · /recipes reset\n' + actions);
   }
 }
 

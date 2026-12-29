@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Transformer } from 'grammy';
-import type { Update, UserFromGetMe } from 'grammy/types';
+import type { Message, Update, UserFromGetMe } from 'grammy/types';
 import { buildBot } from '../src/bot/bot.js';
 import { closeDb } from '../src/db/client.js';
 import { migrate } from '../src/db/migrate.js';
@@ -11,6 +11,8 @@ import {
 } from '../src/db/repos/recipe.repo.js';
 import { recipeSchema, storedRecipeSchema } from '../src/recipes/schema.js';
 import { runRecipes } from '../src/recipes/worker.js';
+import { retryRatings } from '../src/recipes/ratings.js';
+import { openPoll, pendingPolls, reviewForUser } from '../src/db/repos/recipeRating.repo.js';
 
 vi.hoisted(() => Object.assign(process.env, {
   BOT_TOKEN: 'test', ANTHROPIC_API_KEY: 'test', ADMIN_TELEGRAM_ID: '99',
@@ -35,12 +37,20 @@ function setup() {
   const bot = buildBot('test');
   bot.botInfo = { id: 76, is_bot: true, username: 'secretary_bot', first_name: 'Secretary' } as UserFromGetMe;
   let seq = 100;
-  const messages: { message_id: number; text: string; message_thread_id: number }[] = [];
+  const messages: Message.TextMessage[] = [];
   const reactions: string[] = [];
+  let answer = '';
   bot.api.config.use((async (_prev, method, payload) => {
     if (method === 'sendMessage') {
-      const result = { ...payload, message_id: ++seq, chat, from: bot.botInfo };
+      const result = { ...payload, message_id: ++seq, chat, from: bot.botInfo, date: 1, is_topic_message: true };
       messages.push(result);
+      return { ok: true, result };
+    }
+    if (method === 'answerCallbackQuery') answer = payload.text ?? '';
+    if (method === 'editMessageText' || method === 'editMessageReplyMarkup') {
+      const index = messages.findIndex(m => m.message_id === payload.message_id);
+      const result = { ...messages[index], ...payload, reply_markup: payload.reply_markup };
+      messages[index] = result;
       return { ok: true, result };
     }
     if (method === 'setMessageReaction') reactions.push(payload.reaction[0]?.emoji);
@@ -51,6 +61,9 @@ function setup() {
   const responses: unknown[] = [];
   const writes: any[] = [];
   const drafts = new Map<string, unknown>();
+  const catalog = [{ slug: 'tiramisu', title: 'Тирамису' }];
+  const ratings: { id: string; body: unknown }[] = [];
+  let unavailable = false;
   vi.stubGlobal('fetch', vi.fn(async (url: URL | string, init: RequestInit) => {
     if (String(url).endsWith('/responses')) {
       models.push(JSON.parse(String(init.body)));
@@ -60,6 +73,20 @@ function setup() {
     const id = String(url).split('/').pop()!;
     if (new Headers(init.headers).get('authorization') !== 'Bearer ' + 'x'.repeat(32)) {
       return new Response(null, { status: 401 });
+    }
+    if (String(url) === 'https://site.test/api/recipes') return Response.json(catalog);
+    if (String(url).startsWith('https://site.test/api/recipe-ratings/') && init.method === 'PUT') {
+      ratings.push({ id, body: JSON.parse(String(init.body)) });
+      return new Response(null, { status: unavailable ? 503 : 204 });
+    }
+    if (id === 'publish' && init.method === 'POST') {
+      const key = String(url).split('/').at(-2)!;
+      const draft = drafts.get(key) as typeof reviewed & { revision: number; publishedSlug?: string };
+      if (draft.revision !== JSON.parse(String(init.body)).revision) return new Response(null, { status: 409 });
+      const entry = { slug: 'risotto', title: draft.recipe.title };
+      if (!draft.publishedSlug) catalog.push(entry);
+      draft.publishedSlug = entry.slug;
+      return Response.json(entry);
     }
     if (init.method === 'PUT') {
       const body = JSON.parse(String(init.body));
@@ -83,7 +110,26 @@ function setup() {
     await vi.waitFor(() => expect(pendingRecipes()).toHaveLength(0));
     return messages.at(-1)!;
   }
-  return { send, done, messages, reactions, models, responses, writes, drafts, bot };
+  const latest = () => messages.at(-1)!;
+  const current = (id: number) => messages.find(m => m.message_id === id)!;
+  async function tap(user: number, target: Message.TextMessage | number, data: string) {
+    answer = '';
+    await bot.handleUpdate({ update_id: ++seq, callback_query: {
+      id: String(seq), chat_instance: 'group', from: { id: user, first_name: 'Участник', is_bot: false },
+      data, message: typeof target === 'number' ? current(target) : target,
+    } } as Update);
+    return answer;
+  }
+  async function rate(user: number, survey: number, scores: number[]) {
+    await tap(user, survey, 'rc:join');
+    const ballot = latest().message_id;
+    for (const [step, score] of scores.entries()) await tap(user, ballot, `rc:score:${step}:${score}`);
+    return ballot;
+  }
+  return {
+    send, done, messages, reactions, models, responses, writes, drafts, bot, tap, rate,
+    latest, current, catalog, ratings, setUnavailable: (value: boolean) => { unavailable = value; },
+  };
 }
 
 beforeEach(() => {
@@ -200,4 +246,146 @@ it('allows legacy drafts on read and requires complete nutrition on writes', () 
   expect(recipeSchema.safeParse(legacy).success).toBe(false);
   expect(recipeSchema.safeParse({ ...recipe, nutrition: { ...nutrition, fat: -1 } }).success).toBe(false);
   expect(recipeSchema.safeParse(recipe).success).toBe(true);
+});
+
+it('rates an existing site recipe by picker, link or name, and retries the same anonymous totals', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  await t.send('/recipes rate');
+  expect(t.latest().text).toContain('Выбери рецепт');
+  await t.tap(1, t.latest(), 'rc:pick:tiramisu');
+  const first = t.latest();
+  expect(first.text).toContain('https://site.test/recipes/tiramisu');
+  expect(first.message_thread_id).toBe(31);
+  expect(await t.tap(1, first, 'rc:finish')).toContain('хотя бы одна');
+  const poll = openPoll(chat.id, 31, 'tiramisu')!;
+  const ballot = await t.rate(2, first.message_id, []);
+  const initial = t.current(ballot);
+  expect(initial.text).toContain('Сложность приготовления');
+  expect(await t.tap(1, ballot, 'rc:score:0:1')).toContain('чужая');
+  await t.tap(2, ballot, 'rc:score:0:2');
+  await t.tap(2, initial, 'rc:score:0:5');
+  expect(t.current(ballot).text).toContain('Сложность ингредиентов');
+  expect(reviewForUser(poll, 2)).toMatchObject({ step: 1, cooking: 2 });
+  await t.tap(2, ballot, 'rc:score:1:3');
+  expect(t.current(ballot).text).toContain('Вкус ↔ сложность');
+  await t.tap(2, ballot, 'rc:score:2:5');
+  expect(t.current(ballot).text).toContain('Общая оценка');
+  await t.tap(2, ballot, 'rc:score:3:3');
+  await t.tap(2, ballot, 'rc:back:4');
+  await t.tap(2, ballot, 'rc:score:3:5');
+  expect(await t.tap(2, ballot, 'rc:mine')).toContain('Общая оценка — 5');
+
+  await t.send('/recipes rate https://site.test/recipes/tiramisu/?lang=ru', 31, 31, 2);
+  await t.send('/recipes rate ТИРАМИСУ', 31, 31, 2);
+  const survey = t.latest().message_id;
+  expect(openPoll(chat.id, 31, 'tiramisu')).toMatchObject({ id: poll.id, message_id: survey, author_id: 1 });
+  expect(await t.tap(1, first, 'rc:finish')).toContain('устарела');
+  await t.rate(1, survey, [1, 2, 3, 4]);
+  await t.rate(3, survey, [5]);
+  expect(await t.tap(2, survey, 'rc:finish')).toContain('автор');
+  await t.tap(1, survey, 'rc:finish');
+  expect(t.current(survey).text).toContain('только готовые');
+  expect(t.ratings).toEqual([]);
+  t.setUnavailable(true);
+  await t.tap(1, survey, 'rc:confirm-finish');
+  expect(t.current(survey).text).toContain('Общая оценка — 4,50');
+  expect(t.current(survey).text).toContain('Повторю');
+  expect(t.ratings).toEqual([{ id: poll.id, body: {
+    slug: 'tiramisu', count: 2, cooking: 3, ingredients: 5, value: 8, overall: 9,
+  } }]);
+  expect(pendingPolls()).toHaveLength(1);
+  t.setUnavailable(false);
+  await retryRatings();
+  await retryRatings();
+  expect(t.ratings).toEqual([t.ratings[0], t.ratings[0]]);
+  expect(pendingPolls()).toEqual([]);
+  await t.send('/recipes rating');
+  expect(t.latest().text).toContain('https://site.test/recipes/rating');
+  expect(t.models).toEqual([]);
+});
+
+it('binds draft actions to their topic, checks admin and revision, and keeps votes through publication', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  enableRecipes(chat.id, 32);
+  t.responses.push({ relevant: true }, proposal, reviewed);
+  const original = await t.send('Ризотто');
+  const first = await t.done();
+  const id = draftForMessage(chat.id, 31, original)!;
+  await t.send('/recipes publish', first.message_id, 32, 99);
+  expect(t.latest().text).toContain('в этой теме');
+  expect(await t.tap(1, first, 'rc:publish')).toContain('администратор');
+  await t.tap(99, first, 'rc:publish');
+  const confirmation = t.latest();
+  const confirm = `rc:confirm:${first.message_id}:${original}`;
+  expect(confirmation.text).toContain('основном разделе');
+  expect(await t.tap(1, confirmation, confirm)).toContain('администратор');
+  t.drafts.set(id, { revision: 120, recipe });
+  await t.tap(99, confirmation, confirm);
+  expect(t.current(confirmation.message_id).text).toContain('изменился');
+  expect(t.catalog).toHaveLength(1);
+
+  await t.send('/recipes rate', first.message_id);
+  const old = t.latest().message_id;
+  await t.rate(1, old, [1, 2, 3, 4]);
+  await t.tap(1, old, 'rc:finish');
+  expect(t.current(old).text).toContain('после публикации');
+  expect(t.ratings[0]!.body).toMatchObject({ slug: 'draft-' + id });
+  await t.tap(1, first, 'rc:rate');
+  const survey = t.latest().message_id;
+  const poll = openPoll(chat.id, 31, 'draft-' + id)!;
+  await t.rate(2, survey, [2, 3, 5, 5]);
+  await t.send('/recipes publish', original, 31, 99);
+  const second = t.latest().message_id;
+  await t.tap(99, second, `rc:confirm:${original}:120`);
+  expect(t.current(second).text).toContain('https://site.test/recipes/risotto');
+  expect(openPoll(chat.id, 31, 'risotto')?.id).toBe(poll.id);
+  await t.tap(1, survey, 'rc:finish');
+  expect(t.ratings[1]!.body).toMatchObject({ slug: 'risotto', overall: 5 });
+  await t.tap(1, first, 'rc:rate');
+  expect(t.latest().text).toContain('https://site.test/recipes/risotto');
+  expect(t.models).toHaveLength(3);
+  t.responses.push({ relevant: true }, proposal, reviewed);
+  await t.send('Убери трюфель', first.message_id, 31, 1, 150);
+  expect((await t.done()).text).toContain('уже опубликован');
+  expect(t.writes).toHaveLength(1);
+});
+
+it('blocks off-topic taps and unlisted links and never submits cancelled polls', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  await t.send('/recipes rate https://other.example/recipes/tiramisu');
+  expect(openPoll(chat.id, 31, 'tiramisu')).toBeUndefined();
+  await t.send('/recipes rate tiramisu');
+  const survey = t.latest();
+  setListenOnly(chat.id, true);
+  expect(await t.tap(1, survey, 'rc:join')).toContain('активная тема');
+  setListenOnly(chat.id, false);
+  await t.send('/recipes off', 31, 31, 99);
+  expect(await t.tap(1, survey, 'rc:join')).toContain('активная тема');
+  enableRecipes(chat.id, 31);
+  expect(await t.tap(1, survey, 'rc:confirm-cancel')).toContain('недоступна');
+  await t.rate(1, survey.message_id, [1, 1, 1, 1]);
+  await t.tap(99, survey, 'rc:cancel');
+  await t.tap(99, survey.message_id, 'rc:confirm-cancel');
+  expect(t.current(survey.message_id).text).toContain('отменён');
+  expect(openPoll(chat.id, 31, 'tiramisu')).toBeUndefined();
+  await retryRatings();
+  expect(t.ratings).toEqual([]);
+  expect(t.models).toEqual([]);
+});
+
+it('pages through a changing catalogue and selects by slug even when titles match', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  for (let i = 1; i <= 10; i++) t.catalog.push({ slug: `cake-${i}`, title: 'Пирог' });
+  await t.send('/recipes rate Пирог');
+  const menu = t.latest().message_id;
+  expect(t.current(menu).text).toContain('Выбери рецепт');
+  await t.tap(1, menu, 'rc:page:1');
+  t.catalog.reverse();
+  await t.tap(1, menu, 'rc:pick:cake-10');
+  expect(t.latest().text).toContain('https://site.test/recipes/cake-10');
+  expect(openPoll(chat.id, 31, 'cake-10')).toBeDefined();
 });

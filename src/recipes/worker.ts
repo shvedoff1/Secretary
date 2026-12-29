@@ -1,11 +1,11 @@
-import type { Api } from 'grammy';
+import { type Api, InlineKeyboard } from 'grammy';
 import { isListenOnly } from '../db/repos/chatSettings.repo.js';
 import {
   finishRecipe, type Job, pendingRecipes, recipeHistory, stillPending,
 } from '../db/repos/recipe.repo.js';
 import { logger } from '../logger.js';
 import { cook } from './chef.js';
-import { currentDraft, draftLink, recipesConfigured, saveDraft } from './site.js';
+import { currentDraft, draftLink, recipeLink, recipesConfigured, saveDraft } from './site.js';
 
 function active(job: Job) {
   return stillPending(job) && !isListenOnly(job.chat_id);
@@ -21,6 +21,12 @@ async function prepare(job: Job) {
   const result = await cook({
     style: job.style, history: recipeHistory(job), current: draft?.recipe ?? null, request: job.request,
   });
+  if (result.recipe && draft?.publishedSlug) {
+    return {
+      recipe: null,
+      message: `Этот рецепт уже опубликован. Для другой версии создай новый черновик отдельным сообщением.\n${recipeLink(draft.publishedSlug)}`,
+    };
+  }
   if (result.recipe && active(job)) await saveDraft(id, revision, result.recipe);
   return result;
 }
@@ -30,9 +36,15 @@ async function processJob(api: Api, job: Job) {
   if (!active(job)) return finishRecipe(job);
   let text: string;
   let answer: string | undefined;
+  let buttons: InlineKeyboard | undefined;
   try {
     const result = await prepare(job);
     answer = result.message;
+    if (result.recipe) {
+      buttons = new InlineKeyboard()
+        .text('⭐ Оценить', 'rc:rate')
+        .text('Опубликовать', 'rc:publish');
+    }
     text = result.recipe
       ? [result.recipe.title, answer, draftLink(job.draft_id),
           'Ответь на это сообщение, чтобы задать вопрос или изменить рецепт.'].join('\n\n')
@@ -48,6 +60,7 @@ async function processJob(api: Api, job: Job) {
   try {
     const sent = await api.sendMessage(chat, text, {
       message_thread_id: thread,
+      reply_markup: buttons,
       reply_parameters: { message_id: message, allow_sending_without_reply: true },
       link_preview_options: { is_disabled: true },
     });

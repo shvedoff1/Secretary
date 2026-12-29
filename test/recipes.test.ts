@@ -148,6 +148,11 @@ it('limits activation to admins, filters by topic and ignores unrelated replies 
   expect(recipeTopic(chat.id, 31)).toBeUndefined();
   await t.send('/recipes on', 31, 31, 99);
   expect(recipeTopic(chat.id, 31)).toBeDefined();
+  expect(t.latest().text).toContain('Черновики открыты всем на сайте');
+  expect(t.latest().text).toContain('https://site.test/recipes/drafts');
+  await t.send('/recipes');
+  expect(t.latest().text).toContain('https://site.test/recipes/drafts');
+  expect(t.latest().text).toContain('кандидаты в основной раздел');
   await t.send('Ризотто', 32, 32);
   await t.send('Ризотто', 77);
   setListenOnly(chat.id, true);
@@ -176,6 +181,7 @@ it('reviews before writing, answers without mutation and edits by reply on the s
   const id = draftForMessage(chat.id, 31, original)!;
   expect(draftForMessage(chat.id, 32, first.message_id)).toBeUndefined();
   expect(first.text).toContain('https://site.test/recipes/draft-' + id);
+  expect(first.text).toContain('Черновик открыт всем на сайте');
   await t.send('Ризотто с трюфелем', 31, 31, 1, original);
   expect(t.models).toHaveLength(3);
 
@@ -330,8 +336,8 @@ it('binds draft actions to their topic, checks admin and revision, and keeps vot
 
   await t.send('/recipes rate', first.message_id);
   const old = t.latest().message_id;
-  expect(t.current(old).text).toContain('все увидят в рейтинге название, пометку «Черновик» и оценки без имён');
-  expect(t.current(old).text).toContain('Ссылки и текста рецепта там не будет');
+  expect(t.current(old).text).toContain('Черновик уже открыт всем на сайте');
+  expect(t.current(old).text).toContain('ссылка на рецепт, пометка «Черновик» и оценки без имён');
   await t.rate(1, old, [1, 2, 3, 4]);
   await t.tap(1, old, 'rc:finish');
   expect(t.current(old).text).toContain('https://site.test/recipes/rating');
@@ -357,6 +363,65 @@ it('binds draft actions to their topic, checks admin and revision, and keeps vot
   await t.send('Убери трюфель', first.message_id, 31, 1, 150);
   expect((await t.done()).text).toContain('уже опубликован');
   expect(t.writes).toHaveLength(1);
+});
+
+it('rates a public draft by slug or site link without granting another topic edit or publish access', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  enableRecipes(chat.id, 32);
+  t.responses.push({ relevant: true }, proposal, reviewed);
+  const original = await t.send('Ризотто');
+  const first = await t.done();
+  const id = draftForMessage(chat.id, 31, original)!;
+  const slug = `draft-${id}`;
+  const url = `https://site.test/recipes/${slug}`;
+  const request = await t.send(`/recipes rate ${slug}`, 32, 32);
+  const poll = openPoll(chat.id, 32, slug)!;
+  expect(poll.title).toBe(reviewed.recipe.title);
+  expect(t.latest().text).toContain(url);
+  expect(draftForMessage(chat.id, 32, request)).toBeUndefined();
+  expect(draftForMessage(chat.id, 32, poll.message_id)).toBeUndefined();
+  await t.rate(1, poll.message_id, [3, 4, 5, 5]);
+
+  await t.send(`/recipes rate ${url}/?lang=ru#steps`, 32, 32);
+  expect(openPoll(chat.id, 32, slug)).toMatchObject({ id: poll.id, message_id: t.latest().message_id });
+  await t.send('/recipes publish', t.latest().message_id, 32, 99);
+  expect(t.latest().text).toContain('в этой теме');
+  await t.send(`/recipes publish ${url}`, 32, 32, 99);
+  expect(t.latest().text).toContain('в этой теме');
+  expect(t.catalog).toHaveLength(1);
+
+  await t.tap(99, first, 'rc:publish');
+  await t.tap(99, t.latest(), `rc:confirm:${first.message_id}:${original}`);
+  await t.send(`/recipes rate ${url}`, 32, 32);
+  expect(t.latest().text).toContain('https://site.test/recipes/risotto');
+  expect(openPoll(chat.id, 32, 'risotto')?.id).toBe(poll.id);
+  await t.tap(1, t.latest(), 'rc:finish');
+  expect(t.ratings[0]).toMatchObject({ id: poll.id, body: { slug: 'risotto', overall: 5 } });
+  expect(t.writes).toHaveLength(1);
+  expect(t.models).toHaveLength(3);
+});
+
+it('only reads a draft for an exact UUID v4 slug or a link under the configured site', async () => {
+  const t = setup();
+  enableRecipes(chat.id, 31);
+  const id = '01122334-4556-4778-899a-abbccddeeff0';
+  const slug = `draft-${id}`;
+  for (const query of [
+    'draft-not-a-uuid', slug.replace('-4778-', '-1778-'), slug.replace('-899a-', '-099a-'),
+    `${slug}/publish`, `https://other.test/recipes/${slug}`, `https://site.test:8443/recipes/${slug}`,
+    `https://site.test@other.test/recipes/${slug}`, `https://site.test/other/${slug}`,
+    `https://site.test/recipes/${slug}/publish`, `https://site.test/recipes/draft-../${id}`,
+  ]) {
+    await t.send(`/recipes rate ${query}`);
+    expect(t.latest().text).toContain('Выбери рецепт');
+  }
+  const calls = vi.mocked(fetch).mock.calls;
+  expect(calls.every(([url]) => String(url) === 'https://site.test/api/recipes')).toBe(true);
+  await t.send(`/recipes rate ${slug}`);
+  expect(t.latest().text).toContain('не найден');
+  expect(String(calls.at(-1)?.[0])).toBe(`https://site.test/api/recipe-drafts/${id}`);
+  expect(openPoll(chat.id, 31, slug)).toBeUndefined();
 });
 
 it('retries a draft rating after an outage without asking for publication', async () => {

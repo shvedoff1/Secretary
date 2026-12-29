@@ -47,7 +47,7 @@ async function processJob(api: Api, job: Job) {
     }
     text = result.recipe
       ? [result.recipe.title, answer, draftLink(job.draft_id),
-          'Ответь на это сообщение, чтобы задать вопрос или изменить рецепт.'].join('\n\n')
+          'Черновик открыт всем на сайте. Ответь на это сообщение, чтобы задать вопрос или изменить рецепт.'].join('\n\n')
       : answer;
   } catch (error) {
     // Don't log a draft URL, API response body or the content of a request.

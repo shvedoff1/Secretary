@@ -27,7 +27,10 @@ jobs:
                 for (const line of require("fs").readFileSync(0, "utf8").split("\n")) {
                   let record;
                   try { record=JSON.parse(line); } catch { continue; }
-                  if (record.msg==="recipe classifier unavailable") counts.classifier++;
+                  if (record.msg==="recipe classifier unavailable") {
+                    counts.classifier++;
+                    counts.lastClassifierMinutes=Math.round((Date.now()-Number(record.time))/60000);
+                  }
                   if (record.msg==="recipe preparation failed") counts.preparation++;
                   if (record.msg==="recipe delivery failed") counts.delivery++;
                   if (record.msg==="recipe queue failed") counts.queue++;
@@ -36,7 +39,7 @@ jobs:
                   if (/terminated by other getUpdates/i.test(line)) counts.conflict++;
                 }
                 console.log("CHECK events",JSON.stringify(counts));'
-            docker compose exec -T -e LOG_LEVEL=silent bot node --input-type=module 2>/dev/null <<'JS'
+            docker compose exec -T -e LOG_LEVEL=fatal bot node --input-type=module 2>/dev/null <<'JS'
             import DB from 'better-sqlite3';
             import {loadConfig} from './dist/config.js';
             import {recipesConfigured} from './dist/recipes/site.js';
@@ -77,6 +80,7 @@ jobs:
                 check('syntheticDish',await wantsRecipe('Ризотто с трюфелем',false));
                 check('classifierUnderFourSeconds', Date.now()-start<4000);
               } catch(e) {
+                if(/insufficient_quota/.test(e.message)) console.log('CHECK quota exhausted');
                 const code=/^OpenAI responses HTTP (\d{3}):/.exec(e.message)?.[1];
                 console.log('CHECK classifierError',code??(['TimeoutError','AbortError','ZodError','SyntaxError','TypeError'].includes(e.name)?e.name:'other'));
               }

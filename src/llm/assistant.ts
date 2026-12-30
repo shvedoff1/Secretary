@@ -369,6 +369,28 @@ export async function runAssistant(
   ctx: AssistantContext,
   handlers: AssistantHandlers,
 ): Promise<AssistantResult> {
+  return runTurn(ctx, handlers);
+}
+
+/** Parse a DM request against the selected roster without either chat's history or tools. */
+export async function parseExpenseOnly(
+  ctx: Pick<AssistantContext, 'defaultCurrency' | 'members' | 'senderName' | 'timezone' | 'userContent'>,
+): Promise<RecordExpenseInput[]> {
+  // Pick fields explicitly. A caller may have a wider context with rules, a persona or history.
+  const { defaultCurrency, members, senderName, timezone, userContent } = ctx;
+  const result = await runTurn({
+    defaultCurrency, members, senderName, timezone, userContent,
+    splidConnected: true,
+    expenseOnly: true,
+    history: [],
+  }, null);
+  return result.kind === 'expense' ? result.inputs : [];
+}
+
+async function runTurn(
+  ctx: AssistantContext,
+  handlers: AssistantHandlers | null,
+): Promise<AssistantResult> {
   const cfg = loadConfig();
   const anthropic = getAnthropic();
   const tutor = ctx.mode === 'tutor';
@@ -427,7 +449,7 @@ export async function runAssistant(
     // nothing to read.
     enableSummary:
       !memoryFree && !tutor && cfg.ENABLE_CHAT_LOG && ctx.allowSummary !== false,
-    enableMediaView: !!handlers.viewMedia,
+    enableMediaView: !!handlers?.viewMedia,
     // Calendar reads are gated on a calendar actually being connected (like
     // record_expense on splidConnected), so unconnected chats keep their cached
     // tool prefix. Read-only, hence live for scheduled runs; off for inline
@@ -447,7 +469,7 @@ export async function runAssistant(
     // recurring «вечером присылай итог по калориям».
     enableFoodLog:
       !expenseOnly && !tutor && cfg.ENABLE_FOOD && ctx.foodAvailable !== false && ctx.allowFoodLog !== false,
-    enableFoodPhoto: !expenseOnly && !tutor && cfg.ENABLE_FOOD && ctx.foodAvailable !== false && !!handlers.viewFoodPhoto,
+    enableFoodPhoto: !expenseOnly && !tutor && cfg.ENABLE_FOOD && ctx.foodAvailable !== false && !!handlers?.viewFoodPhoto,
     enableFoodReport: !expenseOnly && !tutor && cfg.ENABLE_FOOD && ctx.foodAvailable !== false,
   });
 
@@ -650,6 +672,9 @@ export async function runAssistant(
         .trim();
       return { kind: 'expense', inputs, preamble: preamble || null };
     }
+
+    // The isolated parser ends here even if the model requested an unadvertised tool.
+    if (!handlers) return { kind: 'text', text: '' };
 
     // Let Telegram render the poll or exact ranking directly. The model
     // cannot supply chat/user ids, votes, or a request to close a survey.

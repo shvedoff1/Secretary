@@ -28,6 +28,17 @@ function parsed(over: Partial<ParsedExpense>): ParsedExpense {
 }
 
 describe('buildDraft', () => {
+  it('resolves a declined first name against a full name only when unambiguous', () => {
+    const first = { id: 's', name: 'Степан Иванов' };
+    const second = { id: 's2', name: 'Степан' };
+    const args = {
+      parsed: parsed({ profiteerHints: ['Степана'] }),
+      senderMemberId: 'a', defaultCurrency: 'EUR',
+    };
+    expect(buildDraft({ ...args, members: [...members, first] }).profiteers).toEqual([{ memberId: 's' }]);
+    expect(buildDraft({ ...args, members: [...members, first, second] }).unresolved).toEqual(['Степана']);
+  });
+
   it('defaults payer to sender and profiteers to everyone', () => {
     const d = buildDraft({
       parsed: parsed({}),

@@ -47,13 +47,17 @@ export function resolveHint(
   );
   if (byInitials.length) return byInitials.length === 1 ? byInitials[0]!.id : null;
 
+  // A declined first name can identify someone listed by their full name
+  // («на Степана» → «Степан Иванов»). Don't choose between namesakes.
+  const folded = n.replace(/ё/g, 'е');
+  const given = members.filter(m => nicknameForms(normalizeName(m.name).split(' ')[0]!).includes(folded));
   if (aliases?.size) {
     const ids = new Set<string>();
-    const folded = n.replace(/ё/g, 'е');
     for (const [nickname, id] of aliases) {
       if (nicknameForms(nickname).includes(folded)) ids.add(id);
     }
     if (ids.size) {
+      for (const m of given) ids.add(m.id);
       for (const m of members) {
         if (normalizeName(m.name).replace(/ё/g, 'е').split(' ').includes(folded)) ids.add(m.id);
       }
@@ -61,6 +65,8 @@ export function resolveHint(
       return ids.size === 1 && members.some(m => m.id === id) ? id! : null;
     }
   }
+
+  if (given.length) return given.length === 1 ? given[0]!.id : null;
 
   // startsWith / contains (first-name match etc.)
   const partial = members.filter(

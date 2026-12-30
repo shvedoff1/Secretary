@@ -276,3 +276,85 @@ it('keeps ordinary private messages and other users out of the picker, and group
   await tg.tap(preview, data, owner, -22);
   expect(submitExpense).toHaveBeenCalledTimes(1);
 });
+
+it('routes a multiline Запиши through one picker and keeps the precise split for each purchase', async () => {
+  const tg = telegram();
+  const picker = await tg.send([
+    'Запиши ', '6 долларов сок', '8.4 метро', '41 бакс музей', '',
+    'Платил я, делим 1/3 я 2/3 на Степан',
+  ].join('\n'));
+  expect(picker.text).toContain('В какую группу');
+  const pick = button(picker, 'Поездка');
+  await tg.tap(picker, pick);
+  await tg.tap(picker, pick);
+  expect(create).not.toHaveBeenCalled();
+  expect(listMembers).toHaveBeenCalledExactlyOnceWith({ groupId: 'trip' });
+  expect(submitExpense).not.toHaveBeenCalled();
+  const cards = tg.messages.slice(1);
+  expect(cards).toHaveLength(3);
+  expect(new Set(cards.map(m => m.message_id)).size).toBe(3);
+  expect(new Set(cards.map(m => button(m, 'Записать'))).size).toBe(3);
+  for (const [i, card] of cards.entries()) {
+    expect(card.chat.id).toBe(owner);
+    expect(card.text).toContain(`Поездка (${i + 1} из 3)`);
+    expect(card.text).toContain('Платил: Андрей');
+    expect(card.text).toContain('Андрей (1/3), Степан (2/3)');
+    expect(card.text).toContain(['6.00 USD', '8.40 USD', '41.00 USD'][i]);
+    expect(privatePreview(owner, card.message_id)?.draft.title).toBe(['сок', 'метро', 'музей'][i]);
+  }
+  await tg.tap(cards[0]!, button(cards[1]!, 'Записать'));
+  expect(submitExpense).not.toHaveBeenCalled();
+  for (const card of cards) {
+    await tg.tap(card, button(card, 'Записать'));
+    await tg.tap(card, button(card, 'Записать'));
+  }
+  expect(submitExpense.mock.calls.map(([, d]) => d.amountMinor)).toEqual([600, 840, 4100]);
+  for (const [target, draft] of submitExpense.mock.calls) {
+    expect(target).toEqual({ groupId: 'trip' });
+    expect(draft).toMatchObject({
+      currency: 'USD', payers: [{ memberId: 'me' }],
+      profiteers: [{ memberId: 'me', share: 1 / 3 }, { memberId: 's', share: 2 / 3 }],
+    });
+  }
+});
+
+it('supports multiple model results, but editing one preview cannot replace a sibling', async () => {
+  const tg = telegram();
+  const picker = await tg.send('Добавь траты кофе и чай по 100, на Степана');
+  create.mockResolvedValueOnce({
+    ...response(),
+    content: ['кофе', 'чай'].map((title, i) => ({
+      type: 'tool_use', name: 'record_expense', id: String(i), input: { ...input, title, amount: 100 },
+    })),
+  });
+  await tg.tap(picker, button(picker, 'Поездка'));
+  const [a, b] = tg.messages.slice(1);
+  expect(a!.text).toContain('кофе');
+  expect(b!.text).toContain('чай');
+  create.mockResolvedValueOnce(response({ ...input, title: 'чай', amount: 125 }));
+  const correction = await tg.send('За чай 125', b);
+  await tg.tap(a!, button(a!, 'Отмена'));
+  await tg.tap(b!, button(b!, 'Записать'));
+  await tg.tap(correction, button(correction, 'Записать'));
+  expect(submitExpense).toHaveBeenCalledExactlyOnceWith({ groupId: 'trip' },
+    expect.objectContaining({ title: 'чай', amountMinor: 12500 }));
+});
+
+it('never creates two shares for the same resolved member', async () => {
+  const tg = telegram();
+  const picker = await tg.send('Запиши\n6 сок\n9 сыр\nПлатил я, делим 1/2 я 1/2 Андрей');
+  await tg.tap(picker, button(picker, 'Поездка'));
+  expect(tg.latest().text).toContain('Уточни');
+  expect(privatePreview(owner, picker.message_id)).toBeUndefined();
+  expect(submitExpense).not.toHaveBeenCalled();
+});
+
+it('keeps bare diary and note requests without shared payment instructions in normal DM routing', async () => {
+  const tg = telegram();
+  create.mockResolvedValue({ usage: {}, content: [{ type: 'text', text: 'ок' }], stop_reason: 'end_turn' });
+  await tg.send('Запиши\n2 яйца\n300 мл кефира');
+  await tg.send('Запиши, что завтра тренировка в 20');
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(tg.messages.some(m => m.text.includes('В какую группу'))).toBe(false);
+  expect(listMembers).not.toHaveBeenCalled();
+});

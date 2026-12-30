@@ -107,6 +107,18 @@ export function renderConfirmed(
   return quip?.trim() ? `${text}\n\n${quip.trim()}` : text;
 }
 
+// Keep thirds and similar repeating fractions intact in previews, including
+// the preview a model sees when the user replies to change only the price.
+function describeShare(share: number): string {
+  for (let d = 3; d <= 12; d++) {
+    const n = Math.round(share * d);
+    if (n > 0 && n < d && (100 * n) % d !== 0 && Math.abs(share - n / d) < 1e-8) {
+      return `${n}/${d}`;
+    }
+  }
+  return `${Number((share * 100).toFixed(2))}%`;
+}
+
 function describeProfiteers(
   profiteers: Split[],
   nameOf: (id: string) => string,
@@ -118,7 +130,7 @@ function describeProfiteers(
     .map((p) => {
       const name = nameOf(p.memberId);
       if (p.amount != null) return `${name} (фикс.)`;
-      if (p.share != null) return `${name} (${Math.round(p.share * 100)}%)`;
+      if (p.share != null) return `${name} (${describeShare(p.share)})`;
       return name;
     })
     .join(', ');

@@ -315,6 +315,11 @@ aliases and `/link` mapping apply. Only the confirmed expense goes to Splid.
 The bot keeps the conversation in the DM. Forwarded messages and ordinary
 diary entries do not trigger this shortcut.
 
+For several purchases, start with “Запиши”, list one amount and description
+per line, then give the common payer and split. For example, “Платил я, делим
+1/3 я 2/3 на Сашу”. Pick the group once and confirm or edit each draft separately.
+If only one currency is specified, it applies to the whole list.
+
 ## People and Splid nicknames
 
 Each Telegram group has its own directory. In a connected group, write

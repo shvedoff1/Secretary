@@ -1,4 +1,5 @@
 import { onRecipe } from './onRecipe.js';
+import { handlePrivateExpense } from '../flows/privateExpense.js';
 import { handleAliasText } from '../commands/aliases.js';
 import type { Context } from 'grammy';
 import {
@@ -35,6 +36,7 @@ export async function onMessage(ctx: Context): Promise<void> {
   if (!text || !ctx.chat || !ctx.from) return;
   if (text.startsWith('/')) return; // commands handled elsewhere
 
+  if (await handlePrivateExpense(ctx, text, 'text')) return;
   if (await onRecipe(ctx)) return;
 
   // Handle explicit nickname requests before passive memory can learn a stale mapping.

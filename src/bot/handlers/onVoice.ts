@@ -4,6 +4,7 @@ import { logger } from '../../logger.js';
 import { handleAliasText } from '../commands/aliases.js';
 import { isAddressed } from '../triggers.js';
 import { runAndRespond, senderName } from '../flows/assist.js';
+import { handlePrivateExpense } from '../flows/privateExpense.js';
 import { learnFromMessage } from '../flows/lexicon.js';
 import { learnMemoryFromMessage } from '../flows/memory.js';
 import { downloadTelegramFile } from '../../util/telegramFile.js';
@@ -124,6 +125,11 @@ export async function onVoice(ctx: Context): Promise<void> {
   if (!transcript) {
     await clearWriting(ctx);
     if (addressed) await ctx.reply('Не расслышал — в голосовом не было речи.');
+    return;
+  }
+
+  if (await handlePrivateExpense(ctx, transcript, 'voice')) {
+    await clearWriting(ctx);
     return;
   }
 

@@ -71,6 +71,7 @@ import { onInlineQuery, onChosenInlineResult } from './handlers/onInlineQuery.js
 import { onForwardReaction } from './handlers/onForwardReaction.js';
 import { registerExpiryApi } from './forwardBuffer.js';
 import { handleExpenseCallback } from './flows/confirm.js';
+import { handleExpenseGroup } from './flows/privateExpense.js';
 import { maybeAutoReact } from './reactions.js';
 import { cancelChime } from './flows/chime.js';
 
@@ -200,6 +201,7 @@ export function buildBot(token: string): Bot {
 
   bot.callbackQuery(/^u:/, handleUserCallback);
   bot.callbackQuery(/^e:/, handleExpenseCallback);
+  bot.callbackQuery(/^eg:/, handleExpenseGroup);
   bot.callbackQuery(/^m:/, handleModeCallback);
   bot.callbackQuery(/^fdt:/, handleDayTypeCallback);
   bot.callbackQuery(/^rest:/, handleRestaurantCallback);

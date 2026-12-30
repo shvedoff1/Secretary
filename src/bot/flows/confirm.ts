@@ -7,6 +7,7 @@ import {
   getPending,
   claimForConfirm,
   setStatus,
+  type Pending,
 } from '../../db/repos/pending.repo.js';
 import { recordAudit } from '../../db/repos/audit.repo.js';
 import { previewKeyboard } from '../keyboards.js';
@@ -14,6 +15,17 @@ import { renderConfirmed, nameMapFromMembers, takeCurrentQuip } from './preview.
 import { clearEditTarget } from '../editTargets.js';
 import { clearQuip } from '../quipCache.js';
 import { logger } from '../../logger.js';
+import { chatLabel } from '../permissions.js';
+import { isOwnerDm } from './privateExpense.js';
+
+function matchesPreview(ctx: Context, pending: Pending): boolean {
+  const messageId = ctx.callbackQuery?.message?.message_id;
+  if (!messageId) return false;
+  if (pending.privateMessageId !== null) {
+    return isOwnerDm(ctx) && ctx.from?.id === pending.tgUserId && messageId === pending.privateMessageId;
+  }
+  return ctx.chat?.id === pending.chatId && ctx.chat.type !== 'private';
+}
 
 /** Handles callback queries with the `e:` prefix (expense preview actions). */
 export async function handleExpenseCallback(ctx: Context): Promise<void> {
@@ -23,6 +35,18 @@ export async function handleExpenseCallback(ctx: Context): Promise<void> {
   const pendingId = parts[2];
   if (!action || !pendingId) {
     await ctx.answerCallbackQuery();
+    return;
+  }
+  const pending = getPending(pendingId);
+  // Private drafts are owned by a single DM, even though chatId points to
+  // the group for Splid. An old or forwarded keyboard cannot authorize a write.
+  if (!pending || !matchesPreview(ctx, pending) || (action === 'rt' && pending.privateMessageId !== null)) {
+    await ctx.answerCallbackQuery({ text: 'Черновик недоступен.' });
+    return;
+  }
+  const dismissRetry = action === 'no' && pending.privateMessageId === null && pending.status === 'confirmed';
+  if (!dismissRetry && pending.status !== (action === 'rt' ? 'confirmed' : 'awaiting')) {
+    await ctx.answerCallbackQuery({ text: 'Черновик уже обработан или устарел.' });
     return;
   }
 
@@ -37,15 +61,14 @@ export async function handleExpenseCallback(ctx: Context): Promise<void> {
       return;
     case 'ok':
     case 'rt':
-      return submit(ctx, pendingId, action === 'rt');
+      return submit(ctx, pending, action === 'rt');
     default:
       await ctx.answerCallbackQuery();
   }
 }
 
 async function cancel(ctx: Context, pendingId: string): Promise<void> {
-  const pending = getPending(pendingId);
-  if (pending) setStatus(pendingId, 'cancelled');
+  setStatus(pendingId, 'cancelled');
   clearQuip(pendingId); // drop the pre-generated joke for an abandoned preview
   await ctx.answerCallbackQuery({ text: 'Отменено' });
   await safeEdit(ctx, '❌ Отменено.');
@@ -54,27 +77,16 @@ async function cancel(ctx: Context, pendingId: string): Promise<void> {
 
 async function submit(
   ctx: Context,
-  pendingId: string,
+  pending: Pending,
   isRetry: boolean,
 ): Promise<void> {
-  const pending = isRetry
-    ? getPending(pendingId)
-    : claimForConfirm(pendingId);
-
-  if (!pending) {
-    await ctx.answerCallbackQuery({ text: 'Уже обработано.' });
-    return;
-  }
-  if (isRetry && pending.status !== 'confirmed') {
-    await ctx.answerCallbackQuery({ text: 'Нечего повторять.' });
-    return;
-  }
+  const pendingId = pending.id;
+  const privatePreview = pending.privateMessageId !== null;
   if (pending.draft.unresolved.length > 0) {
     await ctx.answerCallbackQuery({
       text: 'Сначала исправьте нераспознанных участников (✏️).',
       show_alert: true,
     });
-    if (!isRetry) setStatus(pendingId, 'awaiting'); // allow re-tap after edit
     return;
   }
 
@@ -85,6 +97,13 @@ async function submit(
   }
 
   await ctx.answerCallbackQuery({ text: 'Записываю…' });
+  // A concurrent /group can expire the preview during the Telegram round trip.
+  if (!isRetry && !claimForConfirm(pendingId)) {
+    if (getPending(pendingId)?.status === 'expired') {
+      await safeEdit(ctx, 'Черновик устарел. Пришли трату заново.');
+    }
+    return;
+  }
 
   try {
     const provider = getProvider(cfg.provider_name);
@@ -114,14 +133,16 @@ async function submit(
     // preview was shown — read it from the cache (no OpenAI call here, so the
     // confirmation renders instantly). Display-only and added after the write, so
     // it can never affect the recorded data; absent → confirmation shown without it.
-    const quip = takeCurrentQuip(pendingId, pending.chatId);
+    const quip = privatePreview ? undefined : takeCurrentQuip(pendingId, pending.chatId);
+    const destination = privatePreview
+      ? `${cfg.provider_name} · ${chatLabel(pending.chatId)}` : cfg.provider_name;
     await safeEdit(
       ctx,
-      renderConfirmed(pending.draft, nameMapFromMembers(members), cfg.provider_name, quip),
+      renderConfirmed(pending.draft, nameMapFromMembers(members), destination, quip),
     );
     if (ctx.chat) clearEditTarget(ctx.chat.id, ctx.callbackQuery!.message!.message_id);
   } catch (err) {
-    const retriable = err instanceof ProviderError && err.retriable;
+    const retriable = !privatePreview && err instanceof ProviderError && err.retriable;
     const msg = err instanceof Error ? err.message : String(err);
     logger.error({ err, pendingId }, 'expense submit failed');
     recordAudit({
@@ -136,7 +157,9 @@ async function submit(
     });
     await safeEdit(
       ctx,
-      `⚠️ Не удалось записать: ${msg}${retriable ? '\nМожно повторить.' : ''}`,
+      privatePreview
+        ? '⚠️ Не удалось подтвердить запись. Проверь Splid перед повторной отправкой.'
+        : `⚠️ Не удалось записать: ${msg}${retriable ? '\nМожно повторить.' : ''}`,
       retriable ? previewKeyboard(pendingId, true) : undefined,
     );
   }

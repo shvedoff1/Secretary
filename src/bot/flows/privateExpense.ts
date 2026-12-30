@@ -1,0 +1,214 @@
+import { InlineKeyboard, type Context } from 'grammy';
+import { loadConfig } from '../../config.js';
+import { expensesAllowedIn } from '../../core/chatScope.js';
+import { buildDraft } from '../../core/expenseService.js';
+import { getProvider } from '../../core/registry.js';
+import { getChatConfig, listChatConfigs } from '../../db/repos/chatConfig.repo.js';
+import { getTimezone } from '../../db/repos/chatSettings.repo.js';
+import { getMapping } from '../../db/repos/memberMap.repo.js';
+import { expenseRoster, getAliasMap } from '../../db/repos/nameAlias.repo.js';
+import {
+  createPending, getPending, privatePreview, setStatus, type Pending,
+} from '../../db/repos/pending.repo.js';
+import { parseExpenseOnly } from '../../llm/assistant.js';
+import { toParsedExpense } from '../../llm/schema.js';
+import { logger } from '../../logger.js';
+import { isValidCurrencyCode } from '../../util/money.js';
+import { isForwarded } from '../forwarded.js';
+import { previewKeyboard } from '../keyboards.js';
+import { chatLabel } from '../permissions.js';
+import { isFreshBotRequest } from '../triggers.js';
+import { senderName } from './assist.js';
+import { nameMapFromMembers, renderDraft } from './preview.js';
+import { startTyping } from './typing.js';
+
+// An explicit instruction only. Prices, meals and questions still go to normal DM routing.
+const REQUEST = /^(?:(?:@\w+|скай|бот|секретарь|пожалуйста)[,!: ]+)?(?:запиши|добавь|внеси|занеси|запишем),?\s+(?:пожалуйста[, ]+)?(?:трату|расход|в\s+(?:траты|расходы|сплид|splid))(?![\p{L}\d_])/iu;
+const STALE = 'Группа Splid изменилась или черновик устарел. Пришли трату заново.';
+
+type Target = { chatId: number; provider: string; groupId: string };
+type Request = { text: string; source: 'text' | 'voice' };
+type Picker = Request & { choices: Target[] };
+type Clarification = Request & { target: Target };
+
+// Only the configured owner has this shortcut. Keying by the bot's DM message
+// lets several purchases wait independently and binds each tap to its own list.
+// The raw request stays in memory until selection/clarification or timeout.
+const waiting = new Map<number, { request: Picker | Clarification; timer: NodeJS.Timeout }>();
+
+function park(messageId: number, request: Picker | Clarification) {
+  const timer = setTimeout(() => waiting.delete(messageId),
+    loadConfig().PENDING_TTL_MINUTES * 60_000).unref();
+  waiting.set(messageId, { request, timer });
+}
+
+function consume(messageId: number) {
+  clearTimeout(waiting.get(messageId)?.timer);
+  waiting.delete(messageId);
+}
+
+export function isOwnerDm(ctx: Context): boolean {
+  return ctx.chat?.type === 'private' && ctx.chat.id === ctx.from?.id &&
+    ctx.from.id === loadConfig().ADMIN_TELEGRAM_ID;
+}
+
+function currentTarget(chatId: number): Target | undefined {
+  if (!expensesAllowedIn(chatId)) return;
+  const cfg = getChatConfig(chatId);
+  if (cfg?.provider_group_id) {
+    return { chatId, provider: cfg.provider_name, groupId: cfg.provider_group_id };
+  }
+}
+
+function stillConnected(target: Target) {
+  const current = currentTarget(target.chatId);
+  return current?.groupId === target.groupId && current.provider === target.provider;
+}
+
+export async function handlePrivateExpense(
+  ctx: Context, text: string, source: Request['source'],
+): Promise<boolean> {
+  if (!isOwnerDm(ctx) || isForwarded(ctx.message)) return false;
+  const replyId = ctx.message?.reply_to_message?.message_id;
+  if (replyId && !isFreshBotRequest(ctx, text)) {
+    const prior = waiting.get(replyId)?.request;
+    if (prior && 'target' in prior) {
+      consume(replyId);
+      await draftInDm(ctx, replyId, prior.target, {
+        source: prior.source, text: prior.text + '\nУточнение: ' + text,
+      });
+      return true;
+    }
+    const pending = privatePreview(ctx.from!.id, replyId);
+    if (pending) {
+      const target = currentTarget(pending.chatId);
+      if (!target) await ctx.reply(STALE);
+      else await draftInDm(ctx, replyId, target, { text, source }, pending);
+      return true;
+    }
+  }
+  if (!REQUEST.test(text.trim())) return false;
+
+  const choices = listChatConfigs().flatMap(c =>
+    expensesAllowedIn(c.chat_id) && c.provider_group_id
+      ? [{ chatId: c.chat_id, provider: c.provider_name, groupId: c.provider_group_id }]
+      : [],
+  );
+  if (!choices.length) {
+    await ctx.reply('Нет групп со Splid. Подключи его в нужном групповом чате командой /group <код>.');
+    return true;
+  }
+  const labels = choices.map(c => chatLabel(c.chatId));
+  const keyboard = new InlineKeyboard();
+  labels.forEach((label, i) => {
+    const name = labels.indexOf(label) === labels.lastIndexOf(label)
+      ? label : `${label} (${choices[i]!.chatId})`;
+    keyboard.text(name, `eg:${i}`).row();
+  });
+  keyboard.text('❌ Отмена', 'eg:no');
+  const sent = await ctx.reply('В какую группу записать трату?', {
+    reply_markup: keyboard, reply_parameters: { message_id: ctx.message!.message_id },
+  });
+  park(sent.message_id, { text, source, choices });
+  return true;
+}
+
+export async function handleExpenseGroup(ctx: Context): Promise<void> {
+  const messageId = ctx.callbackQuery?.message?.message_id;
+  const action = /^eg:(no|\d+)$/.exec(ctx.callbackQuery?.data ?? '')?.[1];
+  const picker = messageId && isOwnerDm(ctx) ? waiting.get(messageId)?.request : undefined;
+  if (!messageId || !picker || !('choices' in picker) || !action ||
+      (action !== 'no' && !picker.choices[Number(action)])) {
+    await ctx.answerCallbackQuery({ text: 'Выбор недоступен. Пришли трату заново.' });
+    return;
+  }
+  // Consume before the first await: double taps cannot create a second draft.
+  consume(messageId);
+  await ctx.answerCallbackQuery();
+  if (action === 'no') {
+    await ctx.editMessageText('❌ Отменено.');
+    return;
+  }
+  await draftInDm(ctx, messageId, picker.choices[Number(action)]!, picker);
+}
+
+async function draftInDm(
+  ctx: Context, messageId: number, target: Target, request: Request, previous?: Pending,
+): Promise<void> {
+  const { chatId, groupId, provider } = target;
+  const dm = ctx.from!.id;
+  const cfg = getChatConfig(chatId);
+  if (!cfg || !stillConnected(target)) {
+    await ctx.api.editMessageText(dm, messageId, STALE);
+    return;
+  }
+  const typing = startTyping(ctx);
+  try {
+    const members = await getProvider(provider).listMembers({ groupId });
+    if (!members.length) {
+      await ctx.reply('В группе Splid нет участников. Проверь состав и пришли трату заново.');
+      return;
+    }
+    if (!stillConnected(target)) {
+      await ctx.api.editMessageText(dm, messageId, STALE);
+      return;
+    }
+    const nameOf = nameMapFromMembers(members);
+    const userContent = previous
+      ? `Исправь эту трату и верни её целиком через record_expense.\n` +
+        `${renderDraft(previous.draft, nameOf)}\nПравка: ${request.text}`
+      : request.text;
+    const inputs = await parseExpenseOnly({
+      defaultCurrency: cfg.default_currency, members: expenseRoster(chatId, members),
+      senderName: senderName(ctx), timezone: getTimezone(chatId), userContent,
+    });
+    // The group and the DM run concurrently. A reconnect expires pending
+    // previews in SQLite, but a picker or in-flight parse has no row yet.
+    if (!stillConnected(target) || (previous && getPending(previous.id)?.status !== 'awaiting')) {
+      await ctx.api.editMessageText(dm, messageId, STALE);
+      return;
+    }
+
+    const parsed = inputs.length === 1 ? toParsedExpense(inputs[0]!) : undefined;
+    const heading = `📍 ${chatLabel(chatId)}\n`;
+    if (!parsed || !Number.isSafeInteger(parsed.amountMinor) || parsed.amountMinor <= 0 ||
+        !isValidCurrencyCode(parsed.currency)) {
+      if (previous) {
+        await ctx.reply('Не понял правку. Ответь на прежний черновик одной тратой с суммой.');
+      } else {
+        const question = heading + 'Уточни трату ответом на это сообщение. Нужна одна покупка и её сумма.';
+        // A second clarification can't edit the same question to identical text.
+        if (ctx.callbackQuery) await ctx.api.editMessageText(dm, messageId, question);
+        else messageId = (await ctx.reply(question)).message_id;
+        park(messageId, { target, text: request.text, source: request.source });
+      }
+      return;
+    }
+    const senderMemberId = getMapping(chatId, dm)?.provider_member_id ?? null;
+    const draft = buildDraft({
+      parsed, members, senderMemberId,
+      defaultCurrency: cfg.default_currency, aliases: getAliasMap(chatId),
+    });
+    const hint = !draft.payers.length && !members.some(m => m.id === senderMemberId)
+      ? '\nЧтобы распознать «я», укажи имя плательщика в ответе или выполни /link <имя> в самой группе.'
+      : '';
+    const preview = heading + renderDraft(draft, nameOf, members.map(m => m.name)) + hint;
+    // Give a correction fresh buttons. A queued tap on an older version
+    // must never confirm an amount the user hasn't seen yet.
+    if (previous) setStatus(previous.id, 'cancelled');
+    const pending = createPending({
+      chatId, tgUserId: dm, draft, source: request.source, privateMessageId: messageId,
+    });
+    try {
+      await ctx.api.editMessageText(dm, messageId, preview, { reply_markup: previewKeyboard(pending.id) });
+    } catch (err) {
+      setStatus(pending.id, 'cancelled');
+      throw err;
+    }
+  } catch (err) {
+    logger.warn({ err, chatId }, 'private expense preview failed');
+    await ctx.reply('Не удалось подготовить черновик. Ничего не записано. Пришли трату заново.');
+  } finally {
+    typing.stop();
+  }
+}

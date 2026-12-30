@@ -78,6 +78,56 @@ beforeEach(() => {
   responses = [];
 });
 
+describe('parseExpenseOnly for a selected group', () => {
+  it('uses just the selected roster and current request, returning only validated expenses', async () => {
+    const { parseExpenseOnly } = await import('../src/llm/assistant.js');
+    const first = {
+      title: 'Такси', amount: 500, currency: 'EUR', payerHints: ['я'],
+      profiteerHints: ['Степана'], splits: null, confidence: 1, notes: null,
+    };
+    const second = { ...first, title: 'Кофе', amount: 50 };
+    responses = [{
+      usage: { input_tokens: 1, output_tokens: 1 },
+      stop_reason: 'tool_use',
+      content: [
+        { type: 'text', text: 'Уже записано!' },
+        ...[first, { title: 'incomplete' }, second].map((input, i) => ({
+          type: 'tool_use', name: 'record_expense', id: String(i), input,
+        })),
+      ],
+    }];
+    const request = ctxFor({
+      userContent: 'Запиши трату такси 500 и кофе 50, платил я, делим на Степана',
+      members: [{ name: 'Степан' }, { name: 'Андрей' }],
+      history: [{ role: 'user', content: 'личные данные' }],
+      rules: ['чужие правила'],
+      mode: 'tutor',
+    });
+    expect(await parseExpenseOnly(request)).toEqual([first, second]);
+    expect(lastCall().tools.map((t) => t.name)).toEqual(['record_expense']);
+    expect(lastCall().messages).toHaveLength(1);
+    expect(contextBlock()).toContain('Group members: Степан, Андрей');
+    expect(contextBlock()).toContain('Chat default currency: EUR');
+    expect(contextBlock()).not.toMatch(/личные данные|чужие правила|Швед — это я/);
+    expect(lastCall().messages[0]!.content[1]!.text).toContain(request.userContent);
+  });
+
+  it('ignores plain text and unsolicited tools without executing them or continuing the turn', async () => {
+    const { parseExpenseOnly } = await import('../src/llm/assistant.js');
+    responses = [
+      textResponse('Записал!'),
+      {
+        stop_reason: 'tool_use',
+        content: [{ type: 'tool_use', id: '1', name: 'remember', input: { note: 'личные данные' } }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+    ];
+    expect(await parseExpenseOnly(ctxFor())).toEqual([]);
+    expect(await parseExpenseOnly(ctxFor())).toEqual([]);
+    expect(createMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('runAssistant expense-only scan', () => {
   it('offers record_expense and nothing else', async () => {
     responses = [textResponse('ничего')];

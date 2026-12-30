@@ -305,6 +305,16 @@ Then just talk:
   (needs `OPENAI_API_KEY`).
 - `/remember у нас поездка в Бали` then `@bot где корт поближе?`
 
+### Record a group expense from the owner's DM
+
+The configured owner (`ADMIN_TELEGRAM_ID`) can type or say
+“Запиши трату такси 500, платил я, делим на Степана” in a private chat.
+Pick a linked group, check the amount, payer and split, then tap **✅ Записать**.
+Reply to the preview to correct it. The selected group's currency, roster,
+aliases and `/link` mapping apply. Only the confirmed expense goes to Splid.
+The bot keeps the conversation in the DM. Forwarded messages and ordinary
+diary entries do not trigger this shortcut.
+
 ## People and Splid nicknames
 
 Each Telegram group has its own directory. In a connected group, write

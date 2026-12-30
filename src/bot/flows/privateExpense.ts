@@ -2,6 +2,7 @@ import { InlineKeyboard, type Context } from 'grammy';
 import { loadConfig } from '../../config.js';
 import { expensesAllowedIn } from '../../core/chatScope.js';
 import { buildDraft } from '../../core/expenseService.js';
+import { parseSharedList } from '../../core/sharedList.js';
 import { getProvider } from '../../core/registry.js';
 import { getChatConfig, listChatConfigs } from '../../db/repos/chatConfig.repo.js';
 import { getTimezone } from '../../db/repos/chatSettings.repo.js';
@@ -13,6 +14,7 @@ import {
 import { parseExpenseOnly } from '../../llm/assistant.js';
 import { toParsedExpense } from '../../llm/schema.js';
 import { logger } from '../../logger.js';
+import { shortId } from '../../util/ids.js';
 import { isValidCurrencyCode } from '../../util/money.js';
 import { isForwarded } from '../forwarded.js';
 import { previewKeyboard } from '../keyboards.js';
@@ -22,8 +24,18 @@ import { senderName } from './assist.js';
 import { nameMapFromMembers, renderDraft } from './preview.js';
 import { startTyping } from './typing.js';
 
-// An explicit instruction only. Prices, meals and questions still go to normal DM routing.
-const REQUEST = /^(?:(?:@\w+|скай|бот|секретарь|пожалуйста)[,!: ]+)?(?:запиши|добавь|внеси|занеси|запишем),?\s+(?:пожалуйста[, ]+)?(?:трату|расход|в\s+(?:траты|расходы|сплид|splid))(?![\p{L}\d_])/iu;
+// Bare «запиши» is also used for the food diary and reminders. Require a
+// price and a payer or split instruction unless the user names expenses.
+const RECORD = /^(?:(?:@\w+|скай|бот|секретарь|пожалуйста)[,!: ]+)?(?:запиши|добавь|внеси|занеси|запишем)[,:!\s]+(?:пожалуйста[, ]+)?/iu;
+const EXPENSE = /^(?:трат[уы]|расходы?|в\s+(?:траты|расходы|сплид|splid))(?![\p{L}\d_])/iu;
+const ALLOCATION = /(?<!\p{L})(?:(?:за|о)?платил[аи]?|плательщик|(?:раз|по)?делим|(?:раз|по)?дели(?:ть)?\s+на)(?!\p{L})/iu;
+
+function isExpenseRequest(text: string): boolean {
+  const command = RECORD.exec(text.trimStart());
+  if (!command) return false;
+  const body = text.trimStart().slice(command[0].length);
+  return EXPENSE.test(body) || (/\d/.test(body) && ALLOCATION.test(body));
+}
 const STALE = 'Группа Splid изменилась или черновик устарел. Пришли трату заново.';
 
 type Target = { chatId: number; provider: string; groupId: string };
@@ -87,7 +99,7 @@ export async function handlePrivateExpense(
       return true;
     }
   }
-  if (!REQUEST.test(text.trim())) return false;
+  if (!isExpenseRequest(text)) return false;
 
   const choices = listChatConfigs().flatMap(c =>
     expensesAllowedIn(c.chat_id) && c.provider_group_id
@@ -143,6 +155,7 @@ async function draftInDm(
     return;
   }
   const typing = startTyping(ctx);
+  let shown = 0;
   try {
     const members = await getProvider(provider).listMembers({ groupId });
     if (!members.length) {
@@ -158,10 +171,14 @@ async function draftInDm(
       ? `Исправь эту трату и верни её целиком через record_expense.\n` +
         `${renderDraft(previous.draft, nameOf)}\nПравка: ${request.text}`
       : request.text;
-    const inputs = await parseExpenseOnly({
-      defaultCurrency: cfg.default_currency, members: expenseRoster(chatId, members),
-      senderName: senderName(ctx), timezone: getTimezone(chatId), userContent,
-    });
+    let expenses = previous ? undefined : parseSharedList(request.text, cfg.default_currency);
+    if (!expenses) {
+      const inputs = await parseExpenseOnly({
+        defaultCurrency: cfg.default_currency, members: expenseRoster(chatId, members),
+        senderName: senderName(ctx), timezone: getTimezone(chatId), userContent,
+      });
+      expenses = inputs.map(toParsedExpense);
+    }
     // The group and the DM run concurrently. A reconnect expires pending
     // previews in SQLite, but a picker or in-flight parse has no row yet.
     if (!stillConnected(target) || (previous && getPending(previous.id)?.status !== 'awaiting')) {
@@ -169,14 +186,19 @@ async function draftInDm(
       return;
     }
 
-    const parsed = inputs.length === 1 ? toParsedExpense(inputs[0]!) : undefined;
-    const heading = `📍 ${chatLabel(chatId)}\n`;
-    if (!parsed || !Number.isSafeInteger(parsed.amountMinor) || parsed.amountMinor <= 0 ||
-        !isValidCurrencyCode(parsed.currency)) {
+    const heading = `📍 ${chatLabel(chatId)}`;
+    const senderMemberId = getMapping(chatId, dm)?.provider_member_id ?? null;
+    const aliases = getAliasMap(chatId);
+    const drafts = expenses.map(parsed => buildDraft({
+      parsed, members, senderMemberId, defaultCurrency: cfg.default_currency, aliases,
+    }));
+    if (!drafts.length || (previous && drafts.length !== 1) || drafts.some(d =>
+      !Number.isSafeInteger(d.amountMinor) || d.amountMinor <= 0 || !isValidCurrencyCode(d.currency) ||
+      new Set(d.profiteers.map(p => p.memberId)).size !== d.profiteers.length)) {
       if (previous) {
         await ctx.reply('Не понял правку. Ответь на прежний черновик одной тратой с суммой.');
       } else {
-        const question = heading + 'Уточни трату ответом на это сообщение. Нужна одна покупка и её сумма.';
+        const question = heading + '\nУточни ответом на это сообщение суммы покупок и на кого их делим.';
         // A second clarification can't edit the same question to identical text.
         if (ctx.callbackQuery) await ctx.api.editMessageText(dm, messageId, question);
         else messageId = (await ctx.reply(question)).message_id;
@@ -184,30 +206,32 @@ async function draftInDm(
       }
       return;
     }
-    const senderMemberId = getMapping(chatId, dm)?.provider_member_id ?? null;
-    const draft = buildDraft({
-      parsed, members, senderMemberId,
-      defaultCurrency: cfg.default_currency, aliases: getAliasMap(chatId),
-    });
-    const hint = !draft.payers.length && !members.some(m => m.id === senderMemberId)
-      ? '\nЧтобы распознать «я», укажи имя плательщика в ответе или выполни /link <имя> в самой группе.'
-      : '';
-    const preview = heading + renderDraft(draft, nameOf, members.map(m => m.name)) + hint;
-    // Give a correction fresh buttons. A queued tap on an older version
-    // must never confirm an amount the user hasn't seen yet.
-    if (previous) setStatus(previous.id, 'cancelled');
-    const pending = createPending({
-      chatId, tgUserId: dm, draft, source: request.source, privateMessageId: messageId,
-    });
-    try {
-      await ctx.api.editMessageText(dm, messageId, preview, { reply_markup: previewKeyboard(pending.id) });
-    } catch (err) {
-      setStatus(pending.id, 'cancelled');
-      throw err;
+    // Each purchase gets its own buttons and reply target. DM updates are
+    // serialized, so a tap cannot run before Telegram returns the message id.
+    for (const draft of drafts) {
+      const hint = !draft.payers.length && !members.some(m => m.id === senderMemberId)
+        ? '\nЧтобы распознать «я», укажи имя плательщика в ответе или выполни /link <имя> в самой группе.'
+        : '';
+      const position = drafts.length > 1 ? ` (${shown + 1} из ${drafts.length})` : '';
+      const preview = heading + position + '\n' +
+        renderDraft(draft, nameOf, members.map(m => m.name)) + hint;
+      const id = shortId();
+      const options = { reply_markup: previewKeyboard(id) };
+      if (shown === 0) await ctx.api.editMessageText(dm, messageId, preview, options);
+      else messageId = (await ctx.reply(preview, options)).message_id;
+      if (!stillConnected(target) || (previous && getPending(previous.id)?.status !== 'awaiting')) {
+        await ctx.api.editMessageText(dm, messageId, STALE);
+        return;
+      }
+      if (previous) setStatus(previous.id, 'cancelled');
+      createPending({ chatId, tgUserId: dm, draft, source: request.source, privateMessageId: messageId }, id);
+      shown++;
     }
   } catch (err) {
     logger.warn({ err, chatId }, 'private expense preview failed');
-    await ctx.reply('Не удалось подготовить черновик. Ничего не записано. Пришли трату заново.');
+    await ctx.reply(shown
+      ? 'Успел показать только часть списка. Остальные покупки пришли отдельно. В Splid пока ничего не записано.'
+      : 'Не удалось подготовить черновик. Ничего не записано. Пришли трату заново.');
   } finally {
     typing.stop();
   }

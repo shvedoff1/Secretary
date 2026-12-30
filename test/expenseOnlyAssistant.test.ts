@@ -91,7 +91,7 @@ describe('parseExpenseOnly for a selected group', () => {
       stop_reason: 'tool_use',
       content: [
         { type: 'text', text: 'Уже записано!' },
-        ...[first, { title: 'incomplete' }, second].map((input, i) => ({
+        ...[first, second].map((input, i) => ({
           type: 'tool_use', name: 'record_expense', id: String(i), input,
         })),
       ],
@@ -110,6 +110,14 @@ describe('parseExpenseOnly for a selected group', () => {
     expect(contextBlock()).toContain('Chat default currency: EUR');
     expect(contextBlock()).not.toMatch(/личные данные|чужие правила|Швед — это я/);
     expect(lastCall().messages[0]!.content[1]!.text).toContain(request.userContent);
+    responses = [{
+      usage: { input_tokens: 1, output_tokens: 1 },
+      stop_reason: 'tool_use',
+      content: [first, { title: 'incomplete' }].map((input, i) => ({
+        type: 'tool_use', name: 'record_expense', id: String(i), input,
+      })),
+    }];
+    expect(await parseExpenseOnly(request)).toEqual([]);
   });
 
   it('ignores plain text and unsolicited tools without executing them or continuing the turn', async () => {

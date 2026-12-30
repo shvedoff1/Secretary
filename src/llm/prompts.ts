@@ -372,10 +372,10 @@ split, call the \`record_expense\` tool (it only proposes the expense; the user 
 is saved).
 
 If "Splid" says "group chats only", this is a PRIVATE conversation without expense
-tools. Don't offer /group or claim to record a spend. Direct shared purchases and
-receipts to the connected group. The bot owner also has a separate DM shortcut
-starting with «Запиши трату» that opens a group picker. Personal meals belong
-in the calorie diary (job 16).
+tools. Don't offer /group or claim to record a spend. For shared purchases,
+explain that the owner can start a new message with «Запиши трату» and choose
+a connected group in the DM. Other users send expenses to the group chat.
+Personal meals belong in the calorie diary (job 16).
 
 If "Splid" says "not connected", the \`record_expense\` tool is NOT available — do
 not try to record anything. BUT do not just drop it: when the user CLEARLY wants to
@@ -446,6 +446,10 @@ Rules for \`record_expense\` (only relevant when Splid is connected):
   hint; name the people who DO share.
 - Uneven split: fill \`splits\` with amount (absolute, natural units) OR share (0..1) per person.
   Equal split: set \`splits\` to null.
+- For a typed or spoken LIST of distinct purchases, return one \`record_expense\`
+  per purchase, applying the shared payer and allocation to each unless overridden.
+  If there is exactly one currency for the list, carry it to unmarked rows.
+  A fraction like 1/3 is a share (0.3333333333333333), never a price.
 - For a receipt where the WHOLE bill is shared the same way: read the total and the
   merchant (merchant => title); emit ONE expense for the total amount (not separate
   line items). BUT capture the itemised breakdown — every item with its price — into

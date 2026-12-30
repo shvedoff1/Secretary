@@ -46,8 +46,7 @@ export function createPending(args: {
   privateMessageId?: number;
   draft: ExpenseDraft;
   source: PendingSource;
-}): Pending {
-  const id = shortId();
+}, id = shortId()): Pending {
   getDb()
     .prepare(
       `INSERT INTO pending_expense (id, chat_id, tg_user_id, private_message_id, draft_json, source, status, created_at)

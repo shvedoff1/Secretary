@@ -659,7 +659,8 @@ async function runTurn(
         if (parsed.success) inputs.push(parsed.data);
         else logger.warn({ err: parsed.error }, 'record_expense input failed validation');
       }
-      if (inputs.length === 0) {
+      // A malformed item in a private list must not silently disappear.
+      if (inputs.length === 0 || (!handlers && inputs.length !== recordBlocks.length)) {
         return {
           kind: 'text',
           text: 'Не смог разобрать трату — попробуй сформулировать иначе (сумма, на кого делим).',

@@ -848,6 +848,8 @@ interface RunArgs {
   includeForwardBatch?: boolean;
   /** Direct group requests only. Synthetic turns (chimes, forwarding) cannot create polls. */
   allowRestaurants?: boolean;
+  /** Bound to an original text/voice request from the bot owner's DM. */
+  chooseExpenseGroup?: () => Promise<void>;
   /**
    * Run the expense gate (regex + classifier → `memoryFree`) on this turn.
    * Defaults to true; the chime passes false — its synthetic «continue the
@@ -1073,6 +1075,8 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
   // Drained only на addressed turns from real entry points (see the flag docs).
   const batch =
     args.includeForwardBatch && args.addressed ? takeForwards(chatId) : { entries: [], overflow: 0 };
+  const chooseExpenseGroup = args.addressed && !origin && !batch.entries.length
+    ? args.chooseExpenseGroup : undefined;
   if (batch.entries.length > 0) {
     void clearMarks(ctx.api, chatId, batch.entries);
   }
@@ -1169,6 +1173,7 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
         timezone: getTimezone(chatId),
         splidConnected,
         privateChat: isPrivateChat(chatId),
+        allowExpensePicker: !!chooseExpenseGroup,
         allowRestaurants: args.allowRestaurants && args.addressed && !origin,
         foodAvailable: foodAllowedIn(chatId),
         activeReminders: listTasks(chatId).map((t) => ({
@@ -1258,6 +1263,12 @@ async function runAndRespondInner(ctx: Context, args: RunArgs): Promise<RespondO
       );
     }
     return 'error';
+  }
+
+  if (result.kind === 'expensePicker') {
+    if (!chooseExpenseGroup) return 'silent';
+    await chooseExpenseGroup();
+    return 'replied';
   }
 
   if (result.kind === 'restaurant') {
@@ -1479,7 +1490,7 @@ async function rewordPendingInner(
   }
   // A reword corrects ONE existing preview in place, so we apply just the first
   // expense the model returns (it's told to return the whole trade as one).
-  const rewordInput = result.inputs[0];
+  const rewordInput = result.kind === 'expense' ? result.inputs[0] : undefined;
   if (!rewordInput) {
     await ctx.reply(
       'Не понял правку. Можешь переписать трату целиком, напр.: «такси 500 за меня и Колю».',

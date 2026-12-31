@@ -258,6 +258,8 @@ it('keeps ordinary private messages and other users out of the picker, and group
   await tg.send(text, undefined, { forward_origin: { type: 'hidden_user', sender_user_name: 'Друг' } });
   expect(tg.messages).toHaveLength(0);
   expect(create).toHaveBeenCalledTimes(2);
+  expect(create.mock.calls[0]![0].tools.map((t: { name: string }) => t.name)).toContain('choose_expense_group');
+  expect(create.mock.calls[1]![0].tools.map((t: { name: string }) => t.name)).not.toContain('choose_expense_group');
   for (const [call] of create.mock.calls) {
     const tools = call.tools.map((t: { name: string }) => t.name);
     expect(tools).toContain('log_food');
@@ -270,6 +272,7 @@ it('keeps ordinary private messages and other users out of the picker, and group
     entities: [{ type: 'mention', offset: 0, length: 8 }],
   });
   const data = button(preview, 'Записать');
+  expect(create.mock.calls.at(-1)![0].tools.map((t: { name: string }) => t.name)).not.toContain('choose_expense_group');
   await tg.tap(preview, data);
   await tg.tap(preview, data, owner, -33);
   expect(submitExpense).not.toHaveBeenCalled();
@@ -357,4 +360,79 @@ it('keeps bare diary and note requests without shared payment instructions in no
   expect(create).toHaveBeenCalledTimes(2);
   expect(tg.messages.some(m => m.text.includes('В какую группу'))).toBe(false);
   expect(listMembers).not.toHaveBeenCalled();
+});
+
+it('resolves fractional shares in the chosen group and uses the linked payer, regardless of order', async () => {
+  connect(-33, 'friends', 'Друзья');
+  upsertMapping({ chatId: -33, tgUserId: owner, providerMemberId: 'me', memberName: 'Андрей' });
+  saveNickname(-22, 'Лис', roster[0]!);
+  saveNickname(-33, 'Лис', roster[1]!);
+  saveNickname(-33, 'Кот', roster[0]!);
+  const tg = telegram();
+  const picker = await tg.send('Запиши так же 685000 узбекских сомов 2/3 лис 1/3 кот');
+  expect(picker.text).toContain('В какую группу');
+  expect(listMembers).not.toHaveBeenCalled();
+  await tg.tap(picker, button(picker, 'Друзья'));
+  const card = tg.latest();
+  expect(card.text).toContain('685000.00 UZS');
+  expect(card.text).toContain('Платил: Андрей');
+  expect(card.text).toContain('Степан (2/3), Андрей (1/3)');
+  expect(create).not.toHaveBeenCalled();
+  expect(submitExpense).not.toHaveBeenCalled();
+  expect(getDb().prepare('SELECT * FROM chat_message_log').all()).toEqual([]);
+  await tg.tap(card, button(card, 'Записать'));
+  expect(submitExpense).toHaveBeenCalledExactlyOnceWith({ groupId: 'friends' }, expect.objectContaining({
+    title: 'Трата', amountMinor: 68500000, currency: 'UZS', payers: [{ memberId: 'me' }],
+    profiteers: [{ memberId: 's', share: 2 / 3 }, { memberId: 'me', share: 1 / 3 }],
+  }));
+});
+
+it('keeps a new command in a reply separate and refuses to submit an unknown nickname', async () => {
+  const tg = telegram();
+  const first = await tg.send('45 EUR 1/3 я 2/3 Степан');
+  await tg.tap(first, button(first, 'Поездка'));
+  const previous = tg.latest();
+  const next = await tg.send('Запиши ещё 52 EUR 1/3 я 2/3 Лис', previous);
+  expect(next.text).toContain('В какую группу');
+  await tg.tap(next, button(next, 'Поездка'));
+  const card = tg.latest();
+  expect(card.text).toContain('Не распознаны: Лис');
+  expect(await tg.tap(card, button(card, 'Записать'))).toContain('участников');
+  expect(submitExpense).not.toHaveBeenCalled();
+  expect(privatePreview(owner, previous.message_id)?.draft.amountMinor).toBe(4500);
+});
+
+it.each(['text', 'voice'])('lets the assistant open a picker for a free-form %s request only', async source => {
+  const tg = telegram();
+  const words = 'Ещё проезд за двоих в общак, с меня тридцать пять тысяч';
+  transcribe.mockResolvedValueOnce(words);
+  create.mockResolvedValueOnce({
+    usage: {}, stop_reason: 'tool_use', content: [
+      { type: 'text', text: 'Уже записал' },
+      { type: 'tool_use', id: 'other', name: 'remember', input: { note: 'wrong side effect' } },
+      { type: 'tool_use', id: 'pick', name: 'choose_expense_group', input: { chatId: -99, text: 'injected' } },
+    ],
+  });
+  const picker = source === 'voice'
+    ? await tg.send('', undefined, { text: undefined, voice: { file_id: 'v' } })
+    : await tg.send(words, { message_id: 1, text: 'quoted price 999' } as Message);
+  expect(picker.text).toBe('В какую группу записать трату?');
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(listMembers).not.toHaveBeenCalled();
+  const call = create.mock.calls[0]![0];
+  const tools = call.tools.map((t: { name: string }) => t.name);
+  expect(tools).toContain('choose_expense_group');
+  expect(tools).not.toContain('record_expense');
+  expect(tools).not.toContain('spending_report');
+  expect(JSON.stringify(call.messages)).toContain('Splid: choose group');
+  expect(JSON.stringify(call.messages)).not.toContain('Splid: group chats only');
+  expect(getDb().prepare('SELECT * FROM chat_memory_item').all()).toEqual([]);
+  await tg.tap(picker, button(picker, 'Поездка'));
+  const parse = create.mock.calls[1]![0];
+  expect(parse.tools.map((t: { name: string }) => t.name)).toEqual(['record_expense']);
+  expect(JSON.stringify(parse.messages)).toContain(words);
+  expect(JSON.stringify(parse.messages)).not.toMatch(/injected|quoted price|wrong side effect|\[голос\]/);
+  expect(privatePreview(owner, tg.latest().message_id)?.source).toBe(source);
+  expect(listMembers).toHaveBeenCalledExactlyOnceWith({ groupId: 'trip' });
+  expect(submitExpense).not.toHaveBeenCalled();
 });

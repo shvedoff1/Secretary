@@ -2,7 +2,7 @@ import { InlineKeyboard, type Context } from 'grammy';
 import { loadConfig } from '../../config.js';
 import { expensesAllowedIn } from '../../core/chatScope.js';
 import { buildDraft } from '../../core/expenseService.js';
-import { parseSharedList } from '../../core/sharedList.js';
+import { parseSharedList, recordingBody } from '../../core/sharedList.js';
 import { getProvider } from '../../core/registry.js';
 import { getChatConfig, listChatConfigs } from '../../db/repos/chatConfig.repo.js';
 import { getTimezone } from '../../db/repos/chatSettings.repo.js';
@@ -24,18 +24,11 @@ import { senderName } from './assist.js';
 import { nameMapFromMembers, renderDraft } from './preview.js';
 import { startTyping } from './typing.js';
 
-// Bare «запиши» is also used for the food diary and reminders. Require a
-// price and a payer or split instruction unless the user names expenses.
-const RECORD = /^(?:(?:@\w+|скай|бот|секретарь|пожалуйста)[,!: ]+)?(?:запиши|добавь|внеси|занеси|запишем)[,:!\s]+(?:пожалуйста[, ]+)?/iu;
+// High-confidence shortcuts only. Other wording can open the very same
+// picker through the assistant, alongside the diary and reminders.
 const EXPENSE = /^(?:трат[уы]|расходы?|в\s+(?:траты|расходы|сплид|splid))(?![\p{L}\d_])/iu;
 const ALLOCATION = /(?<!\p{L})(?:(?:за|о)?платил[аи]?|плательщик|(?:раз|по)?делим|(?:раз|по)?дели(?:ть)?\s+на)(?!\p{L})/iu;
 
-function isExpenseRequest(text: string): boolean {
-  const command = RECORD.exec(text.trimStart());
-  if (!command) return false;
-  const body = text.trimStart().slice(command[0].length);
-  return EXPENSE.test(body) || (/\d/.test(body) && ALLOCATION.test(body));
-}
 const STALE = 'Группа Splid изменилась или черновик устарел. Пришли трату заново.';
 
 type Target = { chatId: number; provider: string; groupId: string };
@@ -77,10 +70,30 @@ function stillConnected(target: Target) {
   return current?.groupId === target.groupId && current.provider === target.provider;
 }
 
-export async function handlePrivateExpense(
+// Bind both routes to the actual Telegram input once. The model can request
+// a picker, but cannot provide a destination, an amount or substitute text.
+export function privateExpenseRequest(
   ctx: Context, text: string, source: Request['source'],
-): Promise<boolean> {
-  if (!isOwnerDm(ctx) || isForwarded(ctx.message)) return false;
+) {
+  if (!isOwnerDm(ctx) || !ctx.message || isForwarded(ctx.message)) return;
+  const chooseGroup = () => showExpenseGroups(ctx, { text, source });
+  return {
+    chooseGroup,
+    handleDirect: async () => {
+      const body = recordingBody(text);
+      const structured = parseSharedList(text) !== undefined;
+      // A fresh recording command in a reply must not replace an earlier draft.
+      const fresh = body !== undefined && (structured || EXPENSE.test(body) ||
+        (/\d/.test(body) && ALLOCATION.test(body)));
+      if (!fresh && await handlePrivateReply(ctx, { text, source })) return true;
+      if (!fresh && !structured) return false;
+      await chooseGroup();
+      return true;
+    },
+  };
+}
+
+async function handlePrivateReply(ctx: Context, { text, source }: Request): Promise<boolean> {
   const replyId = ctx.message?.reply_to_message?.message_id;
   if (replyId && !isFreshBotRequest(ctx, text)) {
     const prior = waiting.get(replyId)?.request;
@@ -99,8 +112,11 @@ export async function handlePrivateExpense(
       return true;
     }
   }
-  if (!isExpenseRequest(text)) return false;
+  return false;
+}
 
+async function showExpenseGroups(ctx: Context, request: Request): Promise<void> {
+  if (!isOwnerDm(ctx) || !ctx.message || isForwarded(ctx.message)) return;
   const choices = listChatConfigs().flatMap(c =>
     expensesAllowedIn(c.chat_id) && c.provider_group_id
       ? [{ chatId: c.chat_id, provider: c.provider_name, groupId: c.provider_group_id }]
@@ -108,7 +124,7 @@ export async function handlePrivateExpense(
   );
   if (!choices.length) {
     await ctx.reply('Нет групп со Splid. Подключи его в нужном групповом чате командой /group <код>.');
-    return true;
+    return;
   }
   const labels = choices.map(c => chatLabel(c.chatId));
   const keyboard = new InlineKeyboard();
@@ -121,8 +137,7 @@ export async function handlePrivateExpense(
   const sent = await ctx.reply('В какую группу записать трату?', {
     reply_markup: keyboard, reply_parameters: { message_id: ctx.message!.message_id },
   });
-  park(sent.message_id, { text, source, choices });
-  return true;
+  park(sent.message_id, { ...request, choices });
 }
 
 export async function handleExpenseGroup(ctx: Context): Promise<void> {

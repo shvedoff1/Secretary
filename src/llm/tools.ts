@@ -28,6 +28,7 @@ import {
 } from './schema.js';
 
 export const RECORD_EXPENSE_TOOL = 'record_expense';
+export const CHOOSE_EXPENSE_GROUP_TOOL = 'choose_expense_group';
 export const REMEMBER_TOOL = 'remember';
 export const EDIT_MEMORY_TOOL = 'edit_memory';
 export const RECALL_MEMORY_TOOL = 'recall_memory';
@@ -57,6 +58,8 @@ export interface ToolOptions {
   enableWebSearch: boolean;
   /** Expose record_expense only where a Splid group is connected (it's an add-on). */
   enableExpense: boolean;
+  /** Only a live owner DM can open the destination picker. */
+  enableExpensePicker?: boolean;
   /** Expose the remember tool. Default true; disabled for scheduled runs. */
   enableRemember?: boolean;
   /** Expose the edit_memory tool (fix an existing remembered fact in place). Default
@@ -153,6 +156,13 @@ export function buildTools(opts: ToolOptions): Anthropic.ToolUnion[] {
       description:
         'Propose a shared expense to be recorded in Splid (after user confirmation). Call this only when a message or receipt describes a shared purchase to split.',
       input_schema: recordExpenseJsonSchema as unknown as Anthropic.Tool.InputSchema,
+    });
+  } else if (opts.enableExpensePicker) {
+    tools.push({
+      name: CHOOSE_EXPENSE_GROUP_TOOL,
+      description:
+        'Ask the owner which Splid group should receive a shared purchase or list of purchases from the current message. Use for expense requests in any wording, including amounts with named shares and follow-ups. Opens a private picker only. Skip price questions, reminders, notes and personal food logs.',
+      input_schema: { type: 'object', properties: {}, additionalProperties: false },
     });
   }
 

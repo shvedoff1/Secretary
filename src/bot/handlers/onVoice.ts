@@ -4,7 +4,7 @@ import { logger } from '../../logger.js';
 import { handleAliasText } from '../commands/aliases.js';
 import { isAddressed } from '../triggers.js';
 import { runAndRespond, senderName } from '../flows/assist.js';
-import { handlePrivateExpense } from '../flows/privateExpense.js';
+import { privateExpenseRequest } from '../flows/privateExpense.js';
 import { learnFromMessage } from '../flows/lexicon.js';
 import { learnMemoryFromMessage } from '../flows/memory.js';
 import { downloadTelegramFile } from '../../util/telegramFile.js';
@@ -128,7 +128,8 @@ export async function onVoice(ctx: Context): Promise<void> {
     return;
   }
 
-  if (await handlePrivateExpense(ctx, transcript, 'voice')) {
+  const expense = privateExpenseRequest(ctx, transcript, 'voice');
+  if (await expense?.handleDirect()) {
     await clearWriting(ctx);
     return;
   }
@@ -229,6 +230,7 @@ export async function onVoice(ctx: Context): Promise<void> {
   // manage its own 👀 indicator. Keep ✍️ only when an expense was drafted.
   const outcome = await runAndRespond(ctx, {
     userContent: transcript,
+    chooseExpenseGroup: expense?.chooseGroup,
     addressed: true,
     source: 'voice',
     allowRestaurants: true,

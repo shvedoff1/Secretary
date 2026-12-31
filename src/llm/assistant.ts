@@ -11,6 +11,7 @@ import type { ChatMode } from '../db/repos/chatSettings.repo.js';
 import {
   buildTools,
   RECORD_EXPENSE_TOOL,
+  CHOOSE_EXPENSE_GROUP_TOOL,
   REMEMBER_TOOL,
   EDIT_MEMORY_TOOL,
   RECALL_MEMORY_TOOL,
@@ -180,6 +181,8 @@ export interface AssistantContext {
   /** A private chat (DM)? Drives the per-kind feature split (core/chatScope.ts):
    *  the Splid line explains expenses live in group chats. Absent = unknown. */
   privateChat?: boolean;
+  /** Opt in only for live owner messages with a Telegram group picker. */
+  allowExpensePicker?: boolean;
   /** Is the calorie diary available here (private chats only)? Default true;
    *  false removes both diary tools and adds a «diary is in the DM» hint. */
   foodAvailable?: boolean;
@@ -294,6 +297,7 @@ export interface AssistantHandlers {
 }
 
 export type AssistantResult =
+  | { kind: 'expensePicker' }
   | { kind: 'restaurant'; request: RestaurantInput }
   // One turn can yield SEVERAL expenses: a receipt that splits into groups
   // ("всё моё кроме доширака — он Ивану; палки на всех кроме Иры") is decomposed
@@ -405,6 +409,8 @@ async function runTurn(
   // memory-free, and so is an addressed turn the caller flagged as spend-shaped.
   const memoryFree = expenseOnly || ctx.memoryFree === true;
   const enableRestaurants = !expenseOnly && !tutor && ctx.privateChat === false && ctx.allowRestaurants === true;
+  const enableExpensePicker = !tutor && !ctx.splidConnected && ctx.privateChat === true &&
+    ctx.allowExpensePicker === true;
 
   // Tutor mode keeps only what a study chat needs: memory (exam dates, weak
   // topics), reminders (study schedule) and web search. Everything money/surf/
@@ -412,6 +418,7 @@ async function runTurn(
   const tools = buildTools({
     enableWebSearch: !expenseOnly && cfg.ENABLE_WEB_SEARCH,
     enableExpense: !tutor && ctx.splidConnected,
+    enableExpensePicker,
     enableRemember: !expenseOnly && ctx.allowRemember !== false,
     enableMemoryEdit: !expenseOnly && ctx.allowRemember !== false,
     // Recall is READ-ONLY, so unlike remember/edit it stays on everywhere memory is:
@@ -529,6 +536,7 @@ async function runTurn(
         // expenses live in the group chat.
         foodElsewhere: cfg.ENABLE_FOOD && !tutor && ctx.foodAvailable === false,
         privateChat: ctx.privateChat === true,
+        expensePicker: enableExpensePicker,
         expenseOnly,
       });
 
@@ -642,6 +650,13 @@ async function runTurn(
       },
       'assistant usage',
     );
+
+    // A DM can only ask for a picker. Even a stray record_expense call has
+    // no authority over the draft. Ignore model arguments and sibling tools.
+    if (enableExpensePicker && res.content.some(b => b.type === 'tool_use' &&
+      (b.name === CHOOSE_EXPENSE_GROUP_TOOL || b.name === RECORD_EXPENSE_TOOL))) {
+      return { kind: 'expensePicker' };
+    }
 
     // record_expense short-circuits: it's a side-effecting action gated by a
     // human confirmation, so we stop and let the bot render a preview. The model

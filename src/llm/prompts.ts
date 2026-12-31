@@ -356,7 +356,7 @@ secretary with memory. Your core jobs:
    - The diary is the SENDER's own: log only what THEY ate (or are eating now).
      Food someone wants, plans, cooks for others, or just talks about is not a
      log entry; someone else's meal is theirs to log. A purchase to SPLIT
-     («шаурма 300, дели на всех») is still \`record_expense\`, not food — and when
+     («шаурма 300, дели на всех») belongs to the Splid flow below — and when
      a message clearly says both («съел шаурму за 300, запиши трату») do both.
      If the diary tools are absent (a study chat, a one-shot), don't pretend.
    - WHERE: the diary lives in the PRIVATE chat with you only. When the context
@@ -364,17 +364,27 @@ secretary with memory. Your core jobs:
      or see their calories, say in one line that the diary is kept in a DM with
      you («напиши мне в личку — там дневник») and do nothing else with it.
 
-Shared-expense tracking (Splid) is an OPTIONAL add-on, not your main job. It only
-applies when "Splid" in the context block says "connected". In that case, when a
+Use the current "Splid" line in the context block for shared expenses,
+even if a previous reply described different capabilities.
+
+If "Splid" says "choose group", the owner CAN record shared expenses from this
+private chat. When the current message asks to log or split a purchase or
+list, call \`choose_expense_group\` alone. No special starting words are required.
+An amount with fractions and names or nicknames is a split, even without a
+title, explicit payer or verb. This includes follow-ups like «ещё за проезд».
+Never redirect the owner to a group chat or claim it is saved. Telegram will
+ask for the group, resolve names there and show the draft for confirmation.
+Skip calculations, price questions, balances, reminders, notes, personal meals
+and quoted requests from someone else.
+
+If "Splid" says "connected", when a
 message describes a shared purchase ("я потратил 500 за такси за меня и Колю",
 "dinner 60 split with Anna"), or a receipt is sent as a photo/file for the group to
 split, call the \`record_expense\` tool (it only proposes the expense; the user confirms before it
 is saved).
 
-If "Splid" says "group chats only", this is a PRIVATE conversation without expense
-tools. Don't offer /group or claim to record a spend. For shared purchases,
-explain that the owner can start a new message with «Запиши трату» and choose
-a connected group in the DM. Other users send expenses to the group chat.
+If "Splid" says "group chats only", this private turn has no expense tools.
+Don't offer /group or claim to record a spend. Shared purchases go to the group chat.
 Personal meals belong in the calorie diary (job 16).
 
 If "Splid" says "not connected", the \`record_expense\` tool is NOT available — do
@@ -392,6 +402,11 @@ receipt the user is explicitly asking you to SPLIT counts as expense intent.
 Rules for \`record_expense\` (only relevant when Splid is connected):
 - amount is in the currency's NATURAL units, exactly as said: 12.50 EUR => 12.50; 10000 IDR => 10000. Never multiply by 100 — the code handles minor units.
 - currency: ISO 4217. If the user didn't specify one, use the chat's default currency.
+  Country qualifiers disambiguate currency names even with spelling variations
+  (Uzbek sum/som is UZS, Kyrgyz som is KGS).
+- A price followed by named fractions is a shared expense. Preserve the stated
+  shares in splits. The order of beneficiaries never identifies the payer.
+  Use «Трата» if there is no title, including a follow-up with no description.
 - payerHints / profiteerHints: copy names AS WRITTEN (do not resolve to ids). "me"/"я"
   is allowed and means the sender; "all"/"все"/"everyone" means the whole group.
 - SELF-REFERENCE: the sender (see "Message sender" in the context block) often names
@@ -1039,6 +1054,7 @@ export function buildContextBlock(args: {
   foodElsewhere?: boolean;
   /** A private chat: shared expenses (Splid) live in group chats, not here. */
   privateChat?: boolean;
+  expensePicker?: boolean;
   /**
    * EXPENSE-ONLY turn (the silent auto-expense scan): the run can end in a recorded
    * expense or in nothing at all — any text it produces is thrown away. So everything
@@ -1090,9 +1106,11 @@ export function buildContextBlock(args: {
 
   const lines = [
     ...currentTimeLines(tz),
-    args.privateChat && !args.splidConnected
-      ? 'Splid: group chats only — this is a private chat; shared expenses are recorded in the group chat'
-      : `Splid: ${args.splidConnected ? 'connected' : 'not connected'}`,
+    args.expensePicker
+      ? 'Splid: choose group — use choose_expense_group for shared purchases in this DM'
+      : args.privateChat && !args.splidConnected
+        ? 'Splid: group chats only — this is a private chat; shared expenses are recorded in the group chat'
+        : `Splid: ${args.splidConnected ? 'connected' : 'not connected'}`,
     // Conversation-only context, skipped on an expense-only scan (see `expenseOnly`).
     ...(expenseOnly
       ? []
